@@ -76,6 +76,10 @@ export {
 export {
   DOMINATION_SHARE,
   DOMINATION_HOLD,
+  SHORT_SHARE,
+  SHORT_HOLD,
+  START_WOOD,
+  START_STEEL,
   DIFFICULTY,
 } from './sim/config/match';
 export { DEFAULT_BOT_PARAMS } from './sim/config/ai';

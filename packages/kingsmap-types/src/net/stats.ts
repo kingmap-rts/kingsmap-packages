@@ -19,6 +19,8 @@ export interface MatchStats {
   diff: Difficulty;
   /** the shape of the land (absent in files from before map kinds: continent) */
   map?: MapKind;
+  /** a short match (absent: a full one) */
+  short?: boolean;
   humans: Record<number, string>;
   /** number of simulated ticks */
   ticks: number;

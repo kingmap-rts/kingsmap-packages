@@ -13,6 +13,8 @@ export interface GameOptions {
   botParams?: Record<number, Partial<BotParams>>;
   /** the shape of the land (default: continent) */
   map?: MapKind;
+  /** a short match: a smaller share of the land held for less time */
+  short?: boolean;
 }
 
 export interface GameResult {

@@ -39,6 +39,7 @@ export class Game {
       seed: o.seed,
       humans: o.humans ?? { 0: '' },
       map: o.map,
+      short: o.short,
     });
     this.match = matchState;
     const G = this.match.world;

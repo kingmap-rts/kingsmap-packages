@@ -2,7 +2,13 @@
 import type { Building, Difficulty, NewGameOptions, Player } from './types';
 import { DEFAULT_BOT_PARAMS } from '../config/ai';
 import { COLORS, SEATS, TILES } from '../config/map';
-import { DIFFICULTY } from '../config/match';
+import {
+  DIFFICULTY,
+  SHORT_HOLD,
+  SHORT_SHARE,
+  START_STEEL,
+  START_WOOD,
+} from '../config/match';
 import { G, matchState, activate, newMatch, setWorld } from '../state';
 import { recomputeNetwork } from '../systems/network';
 import { rand } from '../util/rng';
@@ -83,6 +89,7 @@ export function newGame(diff: Difficulty, opts: NewGameOptions) {
     nextId: 1,
     byId: new Map(),
     over: false,
+    ...(opts.short ? { winShare: SHORT_SHARE, winHold: SHORT_HOLD } : {}),
     netT: 0,
     snapT: 0,
     events: [],
@@ -110,7 +117,14 @@ export function newGame(diff: Difficulty, opts: NewGameOptions) {
       auto: false,
       spawn: null,
       alive: true,
-      res: { wood: 90, ore: 0, steel: 25, food: 40, crystal: 0 },
+      // 0.5: enough for two posts at once, so the first minute goes into building
+      res: {
+        wood: START_WOOD,
+        ore: 0,
+        steel: START_STEEL,
+        food: 40,
+        crystal: 0,
+      },
       doc: null,
       perks: [],
       ultCd: 0,

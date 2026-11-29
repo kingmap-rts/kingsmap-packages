@@ -154,4 +154,12 @@ export type ServerMsg =
     }
   | { t: 'desync'; n: number }
   /** `secs`: with `server_restart`, seconds until the server stops at the latest */
-  | { t: 'err'; code: ServerError; secs?: number };
+  | {
+      t: 'err';
+      code: ServerError;
+      secs?: number;
+      /** with `update_required` (0.5): the server's own core version. A client newer than the
+       * server (a release where the page came out before the server) waits and reconnects
+       * instead of reloading into the same build. */
+      core?: string;
+    };

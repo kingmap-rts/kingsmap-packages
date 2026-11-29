@@ -11,11 +11,13 @@ import type {
 // each: its root (the trait), two boons, the node of its own unit, two more boons and two
 // abilities. Every node needs one of the nodes above it; a realm takes only one ability.
 
-/** the price of the next node: grows with every node a realm already has */
+/** the price of the next node: grows with every node a realm already has; the first is cheaper
+ * (0.5: so a short match gets to try a path too) */
+export const NODE_COST_FIRST = 1;
 export const NODE_COST_BASE = 2;
 export const NODE_COST_STEP = 1;
 export const nodeCost = (taken: number) =>
-  NODE_COST_BASE + NODE_COST_STEP * taken;
+  taken === 0 ? NODE_COST_FIRST : NODE_COST_BASE + NODE_COST_STEP * taken;
 
 /** the price of the first nodes, as before the tree (kept for the client's old screens) */
 export const PATH_COST: number[] = [0, 1, 2, 3].map(nodeCost);
