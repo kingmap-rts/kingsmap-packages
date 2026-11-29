@@ -8,6 +8,7 @@
  *   POST  /api/auth/refresh            (cookie) ← RefreshRequest → AuthSession · 401
  *   POST  /api/auth/logout             (cookie) ← RefreshRequest → 204
  *   POST  /api/auth/crazygames         ← CrazyGamesSignInRequest → AuthSession · 401 · 404 (off)
+ *   POST  /api/auth/playgama           ← PlaygamaSignInRequest → AuthSession · 401 · 404 (off)
  *   POST  /api/auth/discord-activity   ← DiscordActivitySignInRequest → DiscordActivitySession · 401 · 404 (off)
  *   GET   /api/auth/:provider          → 302 to Google / Discord
  *   GET   /api/auth/:provider/callback → 302 to the game: ?auth=ok | ?auth=error&reason=AuthFailure
@@ -62,6 +63,20 @@ export interface AuthSession {
 export interface CrazyGamesSignInRequest extends BodyTokenRequest {
   /** `CrazyGames.SDK.user.getUserToken()`: a JWT, valid for an hour */
   token: string;
+  /** UI language of a brand-new account, e.g. 'en' */
+  locale?: string;
+}
+
+/**
+ * Sign-in with a Playgama account in the Playgama build. The page sends Bridge's
+ * `bridge.player.extra` (the platform's authorization data, shape set by Playgama) as it is; the
+ * server never trusts it alone but asks Playgama's verify API
+ * (`POST https://playgama.com/api/bridge/v1/verify`, type `authorization`), which answers with the
+ * player's id. Always body mode, like CrazyGames.
+ */
+export interface PlaygamaSignInRequest extends BodyTokenRequest {
+  /** `bridge.player.extra` while `bridge.player.isAuthorized` */
+  extra: unknown;
   /** UI language of a brand-new account, e.g. 'en' */
   locale?: string;
 }
