@@ -2,7 +2,7 @@
  * Types of the simulated world. The shared ones live in @kingmap-rts/kingsmap-types and are
  * re-exported here for the simulation's own imports; Match and NewGameOptions are internal.
  */
-import type { Site, Tile, World } from '@kingmap-rts/kingsmap-types';
+import type { MapKind, Site, Tile, World } from '@kingmap-rts/kingsmap-types';
 
 export type * from '@kingmap-rts/kingsmap-types';
 
@@ -10,6 +10,8 @@ export interface NewGameOptions {
   seed?: number;
   /** seat -> display name for human players; every other seat is a bot */
   humans?: Record<number, string>;
+  /** the shape of the land (default: continent) */
+  map?: MapKind;
 }
 
 /** Everything that belongs to one match: its world, map layers and random state. */

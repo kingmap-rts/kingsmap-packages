@@ -61,7 +61,7 @@ export function newGame(diff: Difficulty, opts: NewGameOptions) {
   opts = opts || {};
   const humans = opts.humans || { 0: '' };
   activate(newMatch(opts.seed != null ? opts.seed | 0 : 1));
-  const starts = genMap();
+  const starts = genMap(opts.map);
   const Dd = DIFFICULTY[diff];
   setWorld({
     t: 0,

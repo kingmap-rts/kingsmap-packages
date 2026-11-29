@@ -35,7 +35,11 @@ export class Game {
   constructor(o: GameOptions) {
     this.seed = o.seed;
     this.diff = o.diff ?? 1;
-    newGame(this.diff, { seed: o.seed, humans: o.humans ?? { 0: '' } });
+    newGame(this.diff, {
+      seed: o.seed,
+      humans: o.humans ?? { 0: '' },
+      map: o.map,
+    });
     this.match = matchState;
     const G = this.match.world;
     if (o.headless) G.sim = true;

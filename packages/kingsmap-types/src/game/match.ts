@@ -1,5 +1,6 @@
 import type { BotParams, Site } from './world';
 import type { Difficulty } from './vocabulary';
+import type { MapKind } from './map';
 
 export interface GameOptions {
   seed: number;
@@ -10,6 +11,8 @@ export interface GameOptions {
   headless?: boolean;
   /** per-seat bot strategy overrides (see DEFAULT_BOT_PARAMS) */
   botParams?: Record<number, Partial<BotParams>>;
+  /** the shape of the land (default: continent) */
+  map?: MapKind;
 }
 
 export interface GameResult {

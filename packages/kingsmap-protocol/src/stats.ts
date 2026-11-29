@@ -4,6 +4,7 @@ import {
   type MatchStats,
 } from '@kingmap-rts/kingsmap-types';
 import { cleanIntent } from './intent';
+import { cleanMapKind } from './map';
 
 /** Shape check for match statistics uploaded by clients (local games). */
 export function cleanMatchStats(x: any): MatchStats | null {
@@ -48,6 +49,7 @@ export function cleanMatchStats(x: any): MatchStats | null {
           tick: x.result.tick | 0,
         }
       : null;
+  const map = cleanMapKind(x.map);
   return {
     v: 1,
     id:
@@ -60,6 +62,7 @@ export function cleanMatchStats(x: any): MatchStats | null {
     endedAt: String(x.endedAt ?? '').slice(0, 30),
     seed: x.seed,
     diff: x.diff,
+    ...(map ? { map } : {}),
     humans,
     ticks: x.ticks,
     result: r,

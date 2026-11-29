@@ -6,3 +6,4 @@
 export { cleanIntent } from './intent';
 export { cleanMatchStats } from './stats';
 export { spreadSeats } from './seats';
+export { cleanMapKind } from './map';

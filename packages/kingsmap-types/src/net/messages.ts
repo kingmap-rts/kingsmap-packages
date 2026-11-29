@@ -1,6 +1,7 @@
 /** Wire protocol between the game server and the browser: JSON over one WebSocket. */
 import type { Intent } from '../game/intent';
 import type { Difficulty } from '../game/vocabulary';
+import type { MapKind } from '../game/map';
 
 /** [seat, intent]: what one player did in a turn */
 export type SeatIntent = [seat: number, intent: Intent];
@@ -57,6 +58,8 @@ export type ClientMsg =
   | { t: 'quick' }
   | { t: 'join'; code: string }
   | { t: 'diff'; d: Difficulty }
+  /** in a room before the match: this player's vote for the map kind (again = change it) */
+  | { t: 'vote'; m: MapKind }
   | { t: 'start' }
   | { t: 'leave' }
   | { t: 'list' }
@@ -78,6 +81,10 @@ export type ServerMsg =
       players: LobbyPlayer[];
       quick?: boolean;
       startIn?: number;
+      /** the map vote so far: votes per kind (kinds nobody voted for left out) */
+      votes?: Partial<Record<MapKind, number>>;
+      /** this player's vote */
+      vote?: MapKind;
     }
   | { t: 'left' }
   | {
@@ -87,6 +94,8 @@ export type ServerMsg =
       humans: Record<number, string>;
       seat: number;
       code: string;
+      /** the map kind the vote chose (absent from an older server: continent) */
+      map?: MapKind;
     }
   /**
    * Between `start` and turn 0. `waiting`: the server waits until every player sends `ready`, at

@@ -1,5 +1,6 @@
 import type { Intent } from '../game/intent';
 import type { Difficulty } from '../game/vocabulary';
+import type { MapKind } from '../game/map';
 import type { PlayerStats } from '../game/world';
 
 /**
@@ -16,6 +17,8 @@ export interface MatchStats {
   endedAt: string;
   seed: number;
   diff: Difficulty;
+  /** the shape of the land (absent in files from before map kinds: continent) */
+  map?: MapKind;
   humans: Record<number, string>;
   /** number of simulated ticks */
   ticks: number;

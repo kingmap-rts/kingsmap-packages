@@ -13,3 +13,20 @@ export enum Deposit {
   Grain = 2,
   Crystal = 3,
 }
+
+/**
+ * The shape of the land a match is played on (KAN-120); players vote for it in the lobby. The
+ * value is what crosses the wire and goes into a match's statistics file (a replay needs it).
+ */
+export enum MapKind {
+  /** one land with rivers and mountains (the map before map kinds; the default) */
+  Continent = 'continent',
+  /** many islands joined by bridges */
+  Archipelago = 'archipelago',
+  /** two shores with a wide strait between them and a few crossings */
+  Straits = 'straits',
+  /** a ring of land round an inland sea */
+  Inland = 'inland',
+  /** a wall of mountains across the map with a few passes */
+  Ridge = 'ridge',
+}

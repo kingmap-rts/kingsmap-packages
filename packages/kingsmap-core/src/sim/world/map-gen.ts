@@ -1,4 +1,11 @@
-/** Map generation: terrain, start positions, deposits, mana fields and production sites. */
+/**
+ * Map generation: terrain, start positions, deposits, mana fields and production sites. The map
+ * kind (KAN-120) shapes the land: one continent (the original map, unchanged to the last random
+ * draw), islands, two shores across a strait, a ring round an inland sea, or a mountain wall with
+ * passes. Every kind gives each castle the same start, and keeps the realms connected by land or
+ * by water narrow enough for a road's bridge.
+ */
+import { MapKind } from '@kingmap-rts/kingsmap-types';
 import type { SiteType, Tile } from './types';
 import {
   CENTRE_OVAL,
@@ -61,22 +68,125 @@ const levelPeaks = (x: number, y: number) => {
       terrainMap[tileIndex(x + dx, y + dy)] = Terrain.Plain;
 };
 
-export function genMap() {
+/** half the width of the strait (straits) or of the mountain wall (ridge), tiles */
+export const STRAIT_HALF = 3;
+export const WALL_HALF = 3;
+/** the inland sea: water inside this share of the centre oval */
+export const SEA_R = 0.42;
+/** the band of the inland map's mana fields (between the sea and the castles), centre oval units */
+const INLAND_FIELDS: readonly [number, number] = [0.5, 0.66];
+/** islands: a stepping stone every this many tiles along the ways between castles */
+const STONE_STEP = 6;
+
+/** where the big crystal fields and the mana springs lie on this kind of map */
+export function inManaZone(kind: MapKind, x: number, y: number): boolean {
+  const r = centreDist(x, y);
+  if (kind === MapKind.Inland)
+    return r >= INLAND_FIELDS[0] && r <= INLAND_FIELDS[1];
+  return r <= CENTRE_OVAL;
+}
+
+/** the ground before shaping: plain, water, mountain or forest from two noise layers */
+function baseTerrain(kind: MapKind, x: number, y: number, s: number): Terrain {
+  const f = fbm(x / 6 + 50, y / 6 + 50, s + 7);
+  if (kind === MapKind.Archipelago) {
+    // smaller, sparser land: islands rise where the noise is high
+    const h = fbm(x / 7, y / 7, s);
+    if (h < 0.56) return Terrain.Water;
+    if (h > 0.74) return Terrain.Mountain;
+    return f > 0.58 ? Terrain.Forest : Terrain.Plain;
+  }
+  const h = fbm(x / 10, y / 10, s);
+  // the other kinds keep fewer lakes and peaks of their own: their shape is the obstacle
+  const wet = kind === MapKind.Continent ? 0.37 : 0.3;
+  const high = kind === MapKind.Continent ? 0.66 : 0.72;
+  if (h < wet) return Terrain.Water;
+  if (h > high) return Terrain.Mountain;
+  if (f > 0.56) return Terrain.Forest;
+  return Terrain.Plain;
+}
+
+/** a round patch of plain (an island, a clearing) */
+function plainDisc(x0: number, y0: number, r: number) {
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++) {
+      const x = x0 + dx;
+      const y = y0 + dy;
+      if (!inBounds(x, y) || dx * dx + dy * dy > r * r + 1) continue;
+      const k = tileIndex(x, y);
+      if (terrainMap[k] === Terrain.Water || terrainMap[k] === Terrain.Mountain)
+        terrainMap[k] = Terrain.Plain;
+    }
+}
+
+/** the shape laid over the map after the castles' ways are carved */
+function shape(kind: MapKind, starts: Tile[]) {
+  const cx = MAP_W >> 1;
+  const cy = MAP_H >> 1;
+  if (kind === MapKind.Straits) {
+    // a strait from edge to edge down the middle, its width wobbling a little; a few islets in it
+    for (let y = 0; y < MAP_H; y++) {
+      const w =
+        STRAIT_HALF + (fbm(3, y / 6, matchState.seed % 977) > 0.5 ? 1 : 0);
+      for (let x = cx - w; x <= cx + w - 1; x++)
+        terrainMap[tileIndex(x, y)] = Terrain.Water;
+    }
+  } else if (kind === MapKind.Ridge) {
+    // a wall of mountains down the middle, bending a little, with three passes (top, middle,
+    // bottom); the passes are clear of mountains for a few tiles each side
+    const passes = [Math.round(MAP_H * 0.2), cy, Math.round(MAP_H * 0.8)];
+    for (let y = 0; y < MAP_H; y++) {
+      const bend = Math.round(
+        2.5 * detSin(y / 8 + (matchState.seed % 628) / 100),
+      );
+      const pass = passes.some(p => Math.abs(y - p) <= 1);
+      for (
+        let x = cx - WALL_HALF - 4 + bend;
+        x <= cx + WALL_HALF + 3 + bend;
+        x++
+      ) {
+        const k = tileIndex(x, y);
+        const wall =
+          x >= cx - WALL_HALF + bend && x <= cx + WALL_HALF - 1 + bend;
+        if (pass) {
+          if (terrainMap[k] !== Terrain.Forest) terrainMap[k] = Terrain.Plain;
+        } else if (wall) {
+          terrainMap[k] = Terrain.Mountain;
+          depositMap[k] = 0;
+        }
+      }
+    }
+  } else if (kind === MapKind.Inland) {
+    // an inland sea in the middle, its shore ragged
+    for (let y = 0; y < MAP_H; y++)
+      for (let x = 0; x < MAP_W; x++) {
+        const r =
+          centreDist(x, y) +
+          (fbm(x / 5, y / 5, matchState.seed % 613) - 0.5) * 0.12;
+        if (r < SEA_R) {
+          terrainMap[tileIndex(x, y)] = Terrain.Water;
+          depositMap[tileIndex(x, y)] = 0;
+        }
+      }
+  }
+  // every castle keeps its clearing whatever the shape did near it
+  for (const [sx, sy] of starts) plainDisc(sx, sy, 4);
+}
+
+export function genMap(kind: MapKind = MapKind.Continent) {
   const s = matchState.seed % 10000;
   for (let y = 0; y < MAP_H; y++)
     for (let x = 0; x < MAP_W; x++) {
-      const h = fbm(x / 10, y / 10, s);
-      const f = fbm(x / 6 + 50, y / 6 + 50, s + 7);
-      let t: Terrain = Terrain.Plain;
-      if (h < 0.37) t = Terrain.Water;
-      else if (h > 0.66) t = Terrain.Mountain;
-      else if (f > 0.56) t = Terrain.Forest;
-      terrainMap[tileIndex(x, y)] = t;
+      terrainMap[tileIndex(x, y)] = baseTerrain(kind, x, y, s);
       depositMap[tileIndex(x, y)] = 0;
     }
   const cx = MAP_W >> 1;
   const cy = MAP_H >> 1;
-  const a0 = rand() * Math.PI * 2;
+  // straits and ridge: no castle on the middle line (the strait or the wall runs there)
+  const a0 =
+    kind === MapKind.Straits || kind === MapKind.Ridge
+      ? (rand() - 0.5) * 0.1
+      : rand() * Math.PI * 2;
   const starts: Tile[] = [];
   for (let i = 0; i < SEATS; i++) {
     const a = a0 + (i * Math.PI * 2) / SEATS + (rand() - 0.5) * 0.12;
@@ -103,12 +213,40 @@ export function genMap() {
         }
     }
   };
-  for (const [sx, sy] of starts) carve(sx, sy, cx, cy);
+  /** islands: stepping stones along the way instead of a land road (each gap a bridge's span) */
+  const stones = (x0: number, y0: number, x1: number, y1: number) => {
+    const n = Math.max(1, Math.round(dist(x0, y0, x1, y1) / STONE_STEP));
+    for (let i = 0; i <= n; i++)
+      plainDisc(
+        Math.round(x0 + ((x1 - x0) * i) / n),
+        Math.round(y0 + ((y1 - y0) * i) / n),
+        2,
+      );
+  };
+  const way = kind === MapKind.Archipelago ? stones : carve;
+  for (const [sx, sy] of starts) {
+    if (kind === MapKind.Inland) {
+      // to the sea's shore, not across it
+      const k = 1 - (SEA_R + 0.08) / centreDist(sx, sy);
+      way(
+        sx,
+        sy,
+        Math.round(sx + (cx - sx) * k),
+        Math.round(sy + (cy - sy) * k),
+      );
+    } else way(sx, sy, cx, cy);
+  }
   for (let i = 0; i < SEATS; i++) {
     const a = starts[i];
     const b = starts[(i + 1) % SEATS];
-    carve(a[0], a[1], b[0], b[1]);
+    way(a[0], a[1], b[0], b[1]);
   }
+  if (kind === MapKind.Archipelago) {
+    // the middle is an island of its own (the mana fields lie there), and so is every castle's
+    plainDisc(cx, cy, 5);
+    for (const [sx, sy] of starts) plainDisc(sx, sy, 6);
+  }
+  if (kind !== MapKind.Continent) shape(kind, starts);
   // a grain patch never lies under a peak's picture: a castle's own field levels the mountains
   // there (as the start's clearing does), the other fields skip those tiles (and water and mountain)
   const patch = (
@@ -205,7 +343,7 @@ export function genMap() {
   for (let t = 0; t < 8000 && k < 7; t++) {
     const x = randomInt(3, MAP_W - 4);
     const y = randomInt(3, MAP_H - 4);
-    if (centreDist(x, y) > CENTRE_OVAL) continue;
+    if (!inManaZone(kind, x, y)) continue;
     if (
       !dry(x, y) ||
       depositMap[tileIndex(x, y)] ||
@@ -226,7 +364,7 @@ export function genMap() {
     fields.push([x, y]);
     k++;
   }
-  genSites(starts);
+  genSites(starts, kind);
   matchState.landTiles = 0;
   for (let k = 0; k < TILES; k++)
     if (terrainMap[k] === Terrain.Plain || terrainMap[k] === Terrain.Forest)
@@ -234,7 +372,7 @@ export function genMap() {
   return starts;
 }
 
-export function genSites(starts: Tile[]) {
+export function genSites(starts: Tile[], kind: MapKind = MapKind.Continent) {
   sites.length = 0;
   siteAt.fill(-1);
   const far = (x: number, y: number) =>
@@ -266,7 +404,9 @@ export function genSites(starts: Tile[]) {
             ? depositMap[i] === Deposit.Grain
             : type === 'vein'
               ? depositMap[i] === Deposit.Crystal &&
-                centreDist(x, y) < CENTRE_OVAL
+                (kind === MapKind.Continent
+                  ? centreDist(x, y) < CENTRE_OVAL
+                  : inManaZone(kind, x, y))
               : terrainMap[i] === Terrain.Forest;
       if (!ok || !far(x, y)) continue;
       siteAt[i] = sites.length;
