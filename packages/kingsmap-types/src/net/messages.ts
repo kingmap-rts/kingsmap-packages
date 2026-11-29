@@ -14,6 +14,25 @@ export interface LobbyPlayer {
 }
 
 /**
+ * A public room in the list of open lobbies (KAN-128): not started, seats free, not private.
+ * Only what the start page shows: no session tokens, account ids or other players' names.
+ * `code` is the room's public join code (a private room never appears in any list).
+ */
+export interface OpenLobby {
+  code: string;
+  /** the host's nickname */
+  host: string;
+  /** players in the room now */
+  n: number;
+  /** players the room takes (a quick match starts by itself at this many) */
+  max: number;
+  /** a quick-match room (starts by itself) */
+  quick?: boolean;
+  /** the map kind leading the vote; absent with no vote yet or a tie */
+  map?: MapKind;
+}
+
+/**
  * Why the server refused a lobby action; the client shows the text in the player's language.
  * `update_required`: the client's core (`hello.core`) is not the server's major.minor, or it sent
  * none; the server lets it in nowhere and the client should load the new build.
@@ -27,6 +46,8 @@ export type ServerError =
   | 'room_not_found'
   | 'room_started'
   | 'room_full'
+  /** too many joins by a code that matched no room: wait a few minutes (KAN-128) */
+  | 'too_many_tries'
   | 'update_required'
   | 'server_updating'
   | 'server_restart';
@@ -53,15 +74,22 @@ export type ClientMsg =
        */
       have?: { code: string; n: number };
     }
-  | { t: 'create' }
+  /**
+   * open a room; `private: true` keeps it out of every list (joined by its code only).
+   * Absent or false: public, listed among the open lobbies (KAN-128).
+   */
+  | { t: 'create'; private?: boolean }
   /** quick match: join an open public game or open one that starts by itself */
   | { t: 'quick' }
   | { t: 'join'; code: string }
   | { t: 'diff'; d: Difficulty }
   /** in a room before the match: this player's vote for the map kind (again = change it) */
   | { t: 'vote'; m: MapKind }
+  /** the host, before the start: make the room private (`true`) or public (KAN-128) */
+  | { t: 'private'; on: boolean }
   | { t: 'start' }
   | { t: 'leave' }
+  /** one `list` answer with the open lobbies (the start page polls GET /api/lobbies instead) */
   | { t: 'list' }
   /** after `start`: the match world is built on this client and the map is on screen */
   | { t: 'ready' }
@@ -85,6 +113,8 @@ export type ServerMsg =
       votes?: Partial<Record<MapKind, number>>;
       /** this player's vote */
       vote?: MapKind;
+      /** the room is private: out of every list, joined by its code only (absent: public) */
+      private?: boolean;
     }
   | { t: 'left' }
   | {
@@ -118,7 +148,8 @@ export type ServerMsg =
   | { t: 'turns'; from: number; list: SeatIntent[][] }
   | {
       t: 'list';
-      rooms: { code: string; host: string; n: number; quick?: boolean }[];
+      /** public lobbies only, never a private room */
+      rooms: OpenLobby[];
       online?: number;
     }
   | { t: 'desync'; n: number }
