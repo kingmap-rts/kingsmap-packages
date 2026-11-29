@@ -23,8 +23,9 @@ export enum MapKind {
   Continent = 'continent',
   /** many islands joined by bridges */
   Archipelago = 'archipelago',
-  /** two shores with a wide strait between them and a few crossings */
-  Straits = 'straits',
+  /** two mountain walls crossing (down and across) with passes, an open valley of crystals where
+   * they meet */
+  Cross = 'cross',
   /** a ring of land round an inland sea */
   Inland = 'inland',
   /** a wall of mountains across the map with a few passes */

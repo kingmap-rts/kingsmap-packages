@@ -125,8 +125,7 @@ describe('map kinds', () => {
           expect(near(dep, h.x, h.y, 13, Deposit.Crystal)).toBe(true);
         }
         // islands and the strait are crossed by bridges; the others by land (the ridge's passes)
-        const span =
-          map === MapKind.Archipelago || map === MapKind.Straits ? SPAN : 0;
+        const span = map === MapKind.Archipelago ? SPAN : 0;
         const r = reach(t, hqs[0].x, hqs[0].y, span);
         for (const h of hqs)
           expect(
@@ -142,22 +141,63 @@ describe('map kinds', () => {
       }
     });
 
-  it('the strait and the ridge split the map: only bridges or the passes cross it', () => {
+  it('cross: castles in the four quarters (3 + 2 + 3 + 2), walls with one pass per arm, crystals in the valley', () => {
+    const { MAP_H } = rules;
+    const cx = MAP_W >> 1;
+    const cy = MAP_H >> 1;
     for (const seed of SEEDS) {
-      const st = createGame({
+      const g = createGame({
         seed,
         headless: true,
         humans: {},
-        map: MapKind.Straits,
+        map: MapKind.Cross,
       });
-      const hs = st.world.players.map(p => p.hq);
-      const left = hs.filter(h => h.x < MAP_W / 2);
-      expect(left).toHaveLength(5);
-      // on foot the other shore is out of reach
-      const walk = reach(st.map.terrain, left[0].x, left[0].y, 0);
+      const t = g.map.terrain;
+      const quarter = g.world.players.map(
+        p => (p.hq.x < cx ? 0 : 1) + (p.hq.y < cy ? 0 : 2),
+      );
       expect(
-        hs.filter(h => walk[h.y * MAP_W + h.x]).every(h => h.x < MAP_W / 2),
-      ).toBe(true);
+        [0, 1, 2, 3].map(q => quarter.filter(x => x === q).length).sort(),
+      ).toEqual([2, 2, 3, 3]);
+      /** the line is crossed by a run of at least 5 mountains near the middle */
+      const walled = (get: (i: number) => number, mid: number) => {
+        let run = 0;
+        for (let i = mid - 7; i <= mid + 6; i++) {
+          run = get(i) === Terrain.Mountain ? run + 1 : 0;
+          if (run >= 5) return true;
+        }
+        return false;
+      };
+      /** stretches of open rows (columns) along an arm, the valley left out */
+      const gaps = (
+        n: number,
+        open: (i: number) => boolean,
+        from: number,
+        to: number,
+      ) => {
+        let count = 0;
+        let prev = false;
+        for (let i = from; i <= to; i++) {
+          const o = open(i);
+          if (o && !prev) count++;
+          prev = o;
+        }
+        return count;
+      };
+      const row = (y: number) => !walled(x => t[y * MAP_W + x], cx);
+      const col = (x: number) => !walled(y => t[y * MAP_W + x], cy);
+      const vy = Math.round(0.24 * cy) + 2;
+      const vx = Math.round(0.24 * cx) + 2;
+      for (const [from, to, open] of [
+        [0, cy - vy, row],
+        [cy + vy, MAP_H - 1, row],
+        [0, cx - vx, col],
+        [cx + vx, MAP_W - 1, col],
+      ] as const)
+        expect(gaps(0, open, from, to), `seed ${seed}`).toBe(1);
+      // the valley is open ground with crystals
+      expect(dryAt(t, cx, cy)).toBe(true);
+      expect(near(g.map.deposits, cx, cy, 6, Deposit.Crystal)).toBe(true);
     }
   });
 

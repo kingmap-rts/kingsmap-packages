@@ -1,8 +1,8 @@
 /**
  * Map generation: terrain, start positions, deposits, mana fields and production sites. The map
  * kind (KAN-120) shapes the land: one continent (the original map, unchanged to the last random
- * draw), islands, two shores across a strait, a ring round an inland sea, or a mountain wall with
- * passes. Every kind gives each castle the same start, and keeps the realms connected by land or
+ * draw), islands, two mountain walls crossing round a valley of crystals, a ring round an inland
+ * sea, or a mountain wall with passes. Every kind gives each castle the same start, and keeps the realms connected by land or
  * by water narrow enough for a road's bridge.
  */
 import { MapKind } from '@kingmap-rts/kingsmap-types';
@@ -68,9 +68,10 @@ const levelPeaks = (x: number, y: number) => {
       terrainMap[tileIndex(x + dx, y + dy)] = Terrain.Plain;
 };
 
-/** half the width of the strait (straits) or of the mountain wall (ridge), tiles */
-export const STRAIT_HALF = 3;
+/** half the width of a mountain wall (ridge, cross), tiles */
 export const WALL_HALF = 3;
+/** cross: the open valley where the walls meet, centre oval units (its crystals are the mana) */
+export const VALLEY_R = 0.24;
 /** the inland sea: water inside this share of the centre oval */
 export const SEA_R = 0.42;
 /** the band of the inland map's mana fields (between the sea and the castles), centre oval units */
@@ -83,6 +84,7 @@ export function inManaZone(kind: MapKind, x: number, y: number): boolean {
   const r = centreDist(x, y);
   if (kind === MapKind.Inland)
     return r >= INLAND_FIELDS[0] && r <= INLAND_FIELDS[1];
+  if (kind === MapKind.Cross) return r <= VALLEY_R - 0.03;
   return r <= CENTRE_OVAL;
 }
 
@@ -123,14 +125,45 @@ function plainDisc(x0: number, y0: number, r: number) {
 function shape(kind: MapKind, starts: Tile[]) {
   const cx = MAP_W >> 1;
   const cy = MAP_H >> 1;
-  if (kind === MapKind.Straits) {
-    // a strait from edge to edge down the middle, its width wobbling a little; a few islets in it
+  if (kind === MapKind.Cross) {
+    // two walls of mountains, one down and one across the map, bending a little; each of the
+    // four arms has a pass halfway along it, and where they meet lies an open valley
+    const phase = (matchState.seed % 628) / 100;
+    const valleyX = Math.round(VALLEY_R * cx);
+    const valleyY = Math.round(VALLEY_R * cy);
+    // halfway between the valley and the edge, on each side
+    const midX = Math.round((cx - valleyX) / 2);
+    const midY = Math.round((cy - valleyY) / 2);
+    const passX = [midX, MAP_W - 1 - midX];
+    const passY = [midY, MAP_H - 1 - midY];
+    const rock = (x: number, y: number) => {
+      if (!inBounds(x, y) || centreDist(x, y) < VALLEY_R) return;
+      terrainMap[tileIndex(x, y)] = Terrain.Mountain;
+      depositMap[tileIndex(x, y)] = 0;
+    };
     for (let y = 0; y < MAP_H; y++) {
-      const w =
-        STRAIT_HALF + (fbm(3, y / 6, matchState.seed % 977) > 0.5 ? 1 : 0);
-      for (let x = cx - w; x <= cx + w - 1; x++)
-        terrainMap[tileIndex(x, y)] = Terrain.Water;
+      if (passY.some(p => Math.abs(y - p) <= 1)) continue;
+      const bend = Math.round(2 * detSin(y / 8 + phase));
+      for (let x = cx - WALL_HALF + bend; x <= cx + WALL_HALF - 1 + bend; x++)
+        rock(x, y);
     }
+    for (let x = 0; x < MAP_W; x++) {
+      if (passX.some(p => Math.abs(x - p) <= 1)) continue;
+      const bend = Math.round(2 * detCos(x / 10 + phase));
+      for (let y = cy - WALL_HALF + bend; y <= cy + WALL_HALF - 1 + bend; y++)
+        rock(x, y);
+    }
+    // the valley: open ground, no lakes or peaks in it
+    for (let y = cy - valleyY - 1; y <= cy + valleyY + 1; y++)
+      for (let x = cx - valleyX - 1; x <= cx + valleyX + 1; x++) {
+        if (!inBounds(x, y) || centreDist(x, y) >= VALLEY_R) continue;
+        const k = tileIndex(x, y);
+        if (
+          terrainMap[k] === Terrain.Water ||
+          terrainMap[k] === Terrain.Mountain
+        )
+          terrainMap[k] = Terrain.Plain;
+      }
   } else if (kind === MapKind.Ridge) {
     // a wall of mountains down the middle, bending a little, with three passes (top, middle,
     // bottom); the passes are clear of mountains for a few tiles each side
@@ -182,14 +215,24 @@ export function genMap(kind: MapKind = MapKind.Continent) {
     }
   const cx = MAP_W >> 1;
   const cy = MAP_H >> 1;
-  // straits and ridge: no castle on the middle line (the strait or the wall runs there)
+  // ridge: no castle on the middle line (the wall runs there)
   const a0 =
-    kind === MapKind.Straits || kind === MapKind.Ridge
-      ? (rand() - 0.5) * 0.1
-      : rand() * Math.PI * 2;
+    kind === MapKind.Ridge ? (rand() - 0.5) * 0.1 : rand() * Math.PI * 2;
+  /** cross: the castles sit inside the four quarters, 3 + 2 + 3 + 2, clear of the walls */
+  const crossAt = (i: number) => {
+    const q = [0, 0, 0, 1, 1, 2, 2, 2, 3, 3][i];
+    const k = [0, 1, 2, 0, 1, 0, 1, 2, 0, 1][i];
+    const three = q % 2 === 0;
+    const f = three ? [0.24, 0.5, 0.76][k] : [0.34, 0.66][k];
+    return ((q + f) * Math.PI) / 2;
+  };
   const starts: Tile[] = [];
   for (let i = 0; i < SEATS; i++) {
-    const a = a0 + (i * Math.PI * 2) / SEATS + (rand() - 0.5) * 0.12;
+    const jitter = (rand() - 0.5) * 0.12;
+    const a =
+      kind === MapKind.Cross
+        ? crossAt(i) + jitter * 0.5
+        : a0 + (i * Math.PI * 2) / SEATS + jitter;
     starts.push([
       Math.round(cx + detCos(a) * (cx - 9)),
       Math.round(cy + detSin(a) * (cy - 8)),
@@ -364,6 +407,8 @@ export function genMap(kind: MapKind = MapKind.Continent) {
     fields.push([x, y]);
     k++;
   }
+  // the walls go up again over the patches and fields that wandered into them (ridge, cross)
+  if (kind === MapKind.Ridge || kind === MapKind.Cross) shape(kind, starts);
   genSites(starts, kind);
   matchState.landTiles = 0;
   for (let k = 0; k < TILES; k++)
