@@ -12,8 +12,6 @@ export interface NewGameOptions {
   humans?: Record<number, string>;
   /** the shape of the land (default: continent) */
   map?: MapKind;
-  /** a short match: a smaller share of the land held for less time */
-  short?: boolean;
 }
 
 /** Everything that belongs to one match: its world, map layers and random state. */

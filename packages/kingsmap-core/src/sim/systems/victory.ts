@@ -2,10 +2,6 @@
 import type { Player } from '../world/types';
 import { SEATS } from '../config/map';
 import { DOMINATION_HOLD, DOMINATION_SHARE } from '../config/match';
-
-/** the share to hold and for how long in this match (a short match asks less) */
-export const winShare = () => G.winShare ?? DOMINATION_SHARE;
-export const winHold = () => G.winHold ?? DOMINATION_HOLD;
 import { G } from '../state';
 import { logEvent, msg, notify } from '../world/events';
 
@@ -15,11 +11,11 @@ export function dominationTick(dt: number) {
       p.domT = 0;
       continue;
     }
-    if ((p.land || 0) >= winShare()) {
+    if ((p.land || 0) >= DOMINATION_SHARE) {
       const before = p.domT || 0;
       p.domT = before + dt;
       if (Math.floor(before / 10) !== Math.floor(p.domT / 10) || before === 0) {
-        const left = Math.max(0, Math.ceil(winHold() - p.domT));
+        const left = Math.max(0, Math.ceil(DOMINATION_HOLD - p.domT));
         for (let i = 0; i < SEATS; i++)
           notify(
             i,
@@ -35,7 +31,7 @@ export function dominationTick(dt: number) {
                 }),
           );
       }
-      if (p.domT >= winHold()) {
+      if (p.domT >= DOMINATION_HOLD) {
         dominate(p);
         return;
       }

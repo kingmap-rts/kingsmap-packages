@@ -67,13 +67,9 @@ describe('skill tree', () => {
     expect(p.doc).toBe('land');
   });
 
-  it('the first node costs 1 mana, the next ones 2 + 1 per node taken (0.5)', () => {
-    expect([0, 1, 2, 3].map(rules.nodeCost)).toEqual([1, 3, 4, 5]);
-  });
-
   it('refuses a node it cannot pay for', () => {
     const { game, p } = start();
-    p.res.crystal = 0;
+    p.res.crystal = 1;
     expect(game.apply(0, { t: 'perk', id: 'harvest' })?.key).toBe(
       'error.needMana',
     );

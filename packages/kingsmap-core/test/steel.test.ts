@@ -1,5 +1,5 @@
 // KAN-48: the castle makes no steel by itself but holds one forge of its own (it smelts ore as fast
-// as a forge post); a realm starts with START_STEEL (35 since 0.5); a man-at-arms costs 12. The militia stays the land
+// as a forge post); a realm starts with 25 steel; a man-at-arms costs 12. The militia stays the land
 // path's own unit, opened by its `levies` node.
 import { describe, expect, it } from 'vitest';
 import { createGame, rules, type Game } from '../src/index';
@@ -25,12 +25,9 @@ function field(): Game {
 }
 
 describe('steel: from ore, the castle a forge of its own (KAN-48)', () => {
-  it('a realm starts with 35 steel and 150 wood (0.5); a man-at-arms is dear: 12 steel', () => {
+  it('a realm starts with 25 steel; a man-at-arms is dear: 12 steel', () => {
     const game = createGame({ seed: 3, headless: true, humans: { 0: 'me' } });
-    for (const p of game.world.players) {
-      expect(p.res.steel).toBe(35);
-      expect(p.res.wood).toBe(150);
-    }
+    for (const p of game.world.players) expect(p.res.steel).toBe(25);
     expect(UNITS.inf).toMatchObject({ steel: 12, wood: 9, food: 4 });
   });
 

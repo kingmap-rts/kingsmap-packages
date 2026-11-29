@@ -450,10 +450,6 @@ export interface World {
   winner: number | null;
   reason: 'domination' | 'elimination' | null;
   domWinner?: number;
-  /** the share of the land to hold to win, and for how many seconds (set by a short match;
-   * absent: the rules' DOMINATION_SHARE and DOMINATION_HOLD) */
-  winShare?: number;
-  winHold?: number;
   /** headless batch run: no notices */
   sim: boolean;
   /** [seat, message] for the UI, drained by the client (which translates the message) */

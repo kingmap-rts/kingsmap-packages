@@ -63,7 +63,6 @@ export function cleanMatchStats(x: any): MatchStats | null {
     seed: x.seed,
     diff: x.diff,
     ...(map ? { map } : {}),
-    ...(x.short === true ? { short: true } : {}),
     humans,
     ticks: x.ticks,
     result: r,
