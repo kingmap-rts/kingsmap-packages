@@ -222,10 +222,13 @@ describe('buildings are attacked only by order; linked posts are captured (KAN-4
     expect(post.spec).toBe('forge');
     expect(post.hp).toBe(post.maxhp);
     // about the hold time (checked every 0.4 s, the squads still settling, and chasing off the
-    // castle's recruits down its road, which they walk fast: KAN-37), far longer than a cut-off post
+    // castle's recruits down its road, which they walk fast: KAN-37), far longer than a cut-off post.
+    // The chases leave the post for a while each (its count runs back meanwhile): how long they
+    // take depends on how the ranks stood (18.5 s with 1.4 tiles between soldiers, 27.5 s with the
+    // closer 0.9 of KAN-136, 19.5-23.5 s between)
     const took = game.world.t - from;
     expect(took).toBeGreaterThan(CAPTURE_HOLD_TIME - 1);
-    expect(took).toBeLessThan(CAPTURE_HOLD_TIME + 8);
+    expect(took).toBeLessThan(CAPTURE_HOLD_TIME + 18);
     expect(CAPTURE_HOLD_TIME).toBeGreaterThan(CAPTURE_TIME * 2);
   });
 

@@ -140,4 +140,40 @@ describe('path finding (KAN-136)', () => {
     }
     for (const u of us) expect(u.path && u.path.length).toBeFalsy();
   });
+
+  it('single soldiers stop in close ranks, squads keep their room (the user found soldiers too far apart)', () => {
+    blank();
+    const gap = (us: Unit[]) => {
+      // the nearest neighbour of each place in the ranks, the smallest and the largest of them
+      const d = us.map(u =>
+        Math.min(
+          ...us
+            .filter(v => v !== u)
+            .map(v => Math.hypot(v.end![0] - u.end![0], v.end![1] - u.end![1])),
+        ),
+      );
+      return [Math.min(...d), Math.max(...d)];
+    };
+    const soldiers: Unit[] = [];
+    for (let i = 0; i < 12; i++)
+      soldiers.push(addUnit('inf', 0, 20.5 + (i % 4), 20.5 + ((i / 4) | 0)));
+    orderMove(soldiers, 40, 22, 'move');
+    const [s0, s1] = gap(soldiers);
+    expect(s0).toBeGreaterThan(0.85);
+    expect(s1).toBeLessThan(1.0);
+    const squads: Unit[] = [];
+    for (let i = 0; i < 6; i++) {
+      const u = addUnit(
+        'inf',
+        0,
+        20.5 + (i % 3) * 1.5,
+        40.5 + ((i / 3) | 0) * 1.5,
+      );
+      u.n = 5;
+      squads.push(u);
+    }
+    orderMove(squads, 40, 42, 'move');
+    const [q0] = gap(squads);
+    expect(q0).toBeGreaterThan(1.35);
+  });
 });

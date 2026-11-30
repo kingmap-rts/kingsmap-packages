@@ -382,6 +382,13 @@ const NEAR_PLUS = 3;
 /** room between neighbouring squads in a marching group's ranks, tiles (a squad is 1 tile wide) */
 const RANK = 1.4;
 
+/** the same for a group of single soldiers (a soldier's body is 0.55 tiles across): close ranks,
+ * not spread out as if each were a squad (KAN-136) */
+const RANK_SOLDIER = 0.9;
+
+/** two exact places closer than this share of the room between ranks count as one */
+const CLOSE = 0.8;
+
 /** a unit standing this near its place in the ranks counts as standing in them, tiles */
 const SETTLED = 1.2;
 
@@ -438,13 +445,15 @@ export function orderMove(
   const px = tx + 0.5;
   const py = ty + 0.5;
   const cols = n <= 3 ? n : Math.ceil(Math.sqrt(n * 2));
+  // a group with a squad in it keeps the squads' room; single soldiers close up
+  const room = units.some(u => u.n > 1) ? RANK : RANK_SOLDIER;
   // the way the group goes; a group ordered onto the spot it already stands on (its ranks reach
   // back from the front this far) keeps the way it faces, so its ranks are laid out as they stand
   // and nobody swaps places (KAN-57)
   let dx = px - cx;
   let dy = py - cy;
   const dl = vecLen(dx, dy);
-  const onSpot = dl < 0.5 + ((Math.ceil(n / cols) - 1) * RANK) / 2;
+  const onSpot = dl < 0.5 + ((Math.ceil(n / cols) - 1) * room) / 2;
   if (onSpot) {
     dx = 0;
     dy = 0;
@@ -502,6 +511,9 @@ export function orderMove(
   const side = (u: Unit) => (u.x - cx) * ax + (u.y - cy) * ay;
   const sorted = [...units].sort((a, b) => along(b) - along(a) || a.id - b.id);
   const taken = new Set<number>();
+  // the exact places given so far, and the tiles of the units sent to a tile's centre instead
+  const ends: Tile[] = [];
+  const whole = new Set<number>();
   const plan: { u: Unit; end: Tile; path: Tile[] | null; time: number }[] = [];
   // the group's field from the target tile (KAN-136). The ranks reach this far from the target
   // (and the spiral a few tiles more): where water or a mountain lies within it, a place there may
@@ -510,7 +522,7 @@ export function orderMove(
   // also reaches back to every unit and guides each one's A* down the way.
   const goal = nearestPass(tx, ty);
   const slotR = Math.ceil(
-    vecLen(((cols - 1) / 2) * RANK, (Math.ceil(n / cols) - 1) * RANK) + 6,
+    vecLen(((cols - 1) / 2) * room, (Math.ceil(n / cols) - 1) * room) + 6,
   );
   let guided = false;
   if (goal && n >= GUIDED) {
@@ -562,9 +574,9 @@ export function orderMove(
       .sort((a, b) => side(a) - side(b) || a.id - b.id);
     for (let c = 0; c < rank.length; c++) {
       let u = rank[c];
-      const lat = (c - (rank.length - 1) / 2) * RANK;
-      let ex = px + ax * lat - dx * r * RANK;
-      let ey = py + ay * lat - dy * r * RANK;
+      const lat = (c - (rank.length - 1) / 2) * room;
+      let ex = px + ax * lat - dx * r * room;
+      let ey = py + ay * lat - dy * r * room;
       ex = Math.max(0.5, Math.min(MAP_W - 0.5, ex));
       ey = Math.max(0.5, Math.min(MAP_H - 0.5, ey));
       // its place falls on water, a bridge, a mountain, a mate's tile or across water from the target
@@ -573,7 +585,15 @@ export function orderMove(
       let gx = ex | 0;
       let gy = ey | 0;
       let exact = true;
-      if (!stand(gx, gy) || taken.has(tileIndex(gx, gy))) {
+      // a place is free when no other place is near it: closer than a tile apart two places may
+      // share a tile, so then it is the distance to the places taken that counts (and no unit sent
+      // to a whole tile's centre stands there)
+      const busy =
+        room < 1
+          ? whole.has(tileIndex(gx, gy)) ||
+            ends.some(([x, y]) => dist(x, y, ex, ey) < room * CLOSE)
+          : taken.has(tileIndex(gx, gy));
+      if (!stand(gx, gy) || busy) {
         exact = false;
         const spot =
           freeTile(gx, gy, taken, stand) ||
@@ -582,6 +602,8 @@ export function orderMove(
         if (spot) [gx, gy] = spot;
       }
       taken.add(tileIndex(gx, gy));
+      if (exact) ends.push([ex, ey]);
+      else whole.add(tileIndex(gx, gy));
       let end: Tile = exact ? [ex, ey] : [gx + 0.5, gy + 0.5];
       // a place over a bridge's water: on its middle line
       if (overWater(end[0], end[1])) end = onLane(end[0], end[1]) || end;
