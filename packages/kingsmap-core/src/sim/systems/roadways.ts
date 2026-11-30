@@ -8,7 +8,14 @@
  * fighting over it would flip its pace under their own feet every network update.
  */
 import { MAP_H, MAP_W, TILES } from '../config/map';
-import { G, roadDist, roadMap, roadSum, terrainMap } from '../state';
+import {
+  G,
+  matchState,
+  roadDist,
+  roadMap,
+  roadSum,
+  terrainMap,
+} from '../state';
 import { bridgeStands } from './bridges';
 import { findPath } from './pathfinding';
 import { bridgeTiles, roadTiles } from './roads';
@@ -58,6 +65,7 @@ export function updateRoads() {
   }
   if (!changed) return;
   roadMap.set(next);
+  matchState.mapRev++;
   sumRoads();
   measureRoads();
   if (!built) return;

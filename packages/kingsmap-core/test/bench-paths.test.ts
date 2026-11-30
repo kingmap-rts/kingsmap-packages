@@ -72,6 +72,7 @@ describe('path benchmark', () => {
     const ticks = 150;
     lookStats.looks = 0;
     lookStats.lines = 0;
+    lookStats.hits = 0;
     let ms = 0;
     for (let i = 0; i < ticks; i++) {
       for (const u of all) {
@@ -83,7 +84,7 @@ describe('path benchmark', () => {
       ms += performance.now() - t0;
     }
     console.log(
-      `march: ${(ms / ticks).toFixed(2)} ms/tick, ${(lookStats.looks / ticks).toFixed(0)} looks and ${(lookStats.lines / ticks).toFixed(0)} lines checked per tick, hash ${game.hash()}`,
+      `march: ${(ms / ticks).toFixed(2)} ms/tick, ${(lookStats.looks / ticks).toFixed(0)} looks and ${(lookStats.lines / ticks).toFixed(0)} lines checked, ${(lookStats.hits / ticks).toFixed(0)} answers kept per tick, hash ${game.hash()}`,
     );
     expect(all.some(u => u.path && u.path.length)).toBe(true);
   });

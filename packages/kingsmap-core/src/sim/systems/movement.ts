@@ -3,7 +3,7 @@ import type { Building, Entity, Tile, Unit } from '../world/types';
 import { MAP_H, MAP_W, Terrain } from '../config/map';
 import { ROAD_PACE } from '../config/network';
 import { UNITS } from '../config/units';
-import { G, bridgeMap, roadMap, terrainMap } from '../state';
+import { G, bridgeMap, matchState, roadMap, terrainMap } from '../state';
 import { laneExit, onLane, overWater, stepsAshore } from './bridges';
 import { bodiesNear, bodyR, partingBlows } from './combat';
 import {
@@ -82,7 +82,67 @@ const WATER = Terrain.Water;
 
 /** how often marches looked ahead and how many straight lines they checked (not simulation state:
  * benchmarks read it) */
-export const lookStats = { looks: 0, lines: 0 };
+export const lookStats = { looks: 0, lines: 0, hits: 0 };
+
+/**
+ * What a march's look-ahead found (KAN-136), per unit: the answer of aheadOf, kept while the unit
+ * stands on the same tile with the same path (the same array, length and next tile) and the map's
+ * bridges and roads unchanged (Match.mapRev). Within a tile the unit walks along the straight way
+ * it found, so the answer holds; a new order (a new path), a passed tile, a changed path, a bridge
+ * built or fallen, or a road laid or cut asks again, and a blocked straight way keeps the unit on
+ * the tiles until it reaches the next one. Keyed by the unit object, so several matches in one
+ * process never share entries, and an entry goes with its unit. Every client keeps the same cache
+ * (all run the same ticks from the start), so the answers stay the same everywhere.
+ */
+interface Look {
+  tile: number;
+  path: Tile[];
+  len: number;
+  head: Tile;
+  rev: number;
+  ahead: number;
+}
+const looks = new WeakMap<Unit, Look>();
+
+/** aheadOf, or the answer found for this unit before while nothing it depends on changed */
+function lookAhead(e: Unit, p: Tile[]): number {
+  const tile = tileIndex(e.x | 0, e.y | 0);
+  const rev = matchState.mapRev;
+  const c = looks.get(e);
+  if (
+    c &&
+    c.tile === tile &&
+    c.path === p &&
+    c.len === p.length &&
+    c.head === p[0] &&
+    c.rev === rev
+  ) {
+    lookStats.hits++;
+    return c.ahead;
+  }
+  const ahead = aheadOf(e, p);
+  if (c) {
+    c.tile = tile;
+    c.path = p;
+    c.len = p.length;
+    c.head = p[0];
+    c.rev = rev;
+    c.ahead = ahead;
+  } else looks.set(e, { tile, path: p, len: p.length, head: p[0], rev, ahead });
+  return ahead;
+}
+
+/** the unit's look-ahead answers "no straight way" until it stands on another tile */
+function stayOnTiles(e: Unit, p: Tile[]) {
+  looks.set(e, {
+    tile: tileIndex(e.x | 0, e.y | 0),
+    path: p,
+    len: p.length,
+    head: p[0],
+    rev: matchState.mapRev,
+    ahead: 0,
+  });
+}
 
 /** a path this short (or the last this many tiles of a longer one) is walked tile by tile */
 const TAIL = 6;
@@ -218,11 +278,19 @@ export function followPath(e: Unit, speed: number, dt: number) {
   // tile centre to tile centre: no zig-zag along the grid (string pulling)
   // (only on a march: a unit closing in on a foe keeps to the tiles, so a group spreads round it
   // instead of lining up on one straight way)
-  const ahead = e.tgt || e.ftgt ? 0 : aheadOf(e, p);
+  const ahead = e.tgt || e.ftgt ? 0 : lookAhead(e, p);
   if (ahead > 0) {
     const [ax, ay] = p[ahead];
-    if (moveToward(e, ax + 0.5, ay + 0.5, speed, dt)) p.splice(0, ahead + 1);
-    return !p.length;
+    const bx = e.x;
+    const by = e.y;
+    if (moveToward(e, ax + 0.5, ay + 0.5, speed, dt)) {
+      p.splice(0, ahead + 1);
+      return !p.length;
+    }
+    if (e.x !== bx || e.y !== by) return !p.length;
+    // the straight way is blocked (a body, a bridge that fell): tile by tile from here until the
+    // unit stands on another tile
+    stayOnTiles(e, p);
   }
   const [wx, wy] = p[0];
   // a group march ends at the unit's exact place in the ranks, not at its tile's centre

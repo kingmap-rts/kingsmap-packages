@@ -70,6 +70,7 @@ export function updateBridges() {
     return;
   }
   bridgeMap.set(next);
+  matchState.mapRev++;
   indexLanes();
   for (const u of G.units) {
     if (u.dead || !u.path || !u.path.length) continue;
