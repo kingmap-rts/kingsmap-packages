@@ -399,6 +399,10 @@ const CLOSE = 0.8;
 /** a unit standing this near its place in the ranks counts as standing in them, tiles */
 const SETTLED = 1.2;
 
+/** a unit whose walk is longer than one and a half times the group's middle one plus this many
+ * seconds is a straggler: it does not set the group's pace (KAN-136) */
+const STRAGGLER = 5;
+
 /** the slowest pace a unit is held back to on a group march, a share of its speed */
 const MIN_PACE = 0.35;
 
@@ -638,15 +642,28 @@ export function orderMove(
     }
   }
   // one pace for the group: the unit with the longest walk for its speed sets the time (a road
-  // or a forest on its way counted in), so the ranks reach their places together
+  // or a forest on its way counted in), so the ranks reach their places together. A unit far
+  // behind the rest (its walk over one and a half times the group's middle one plus STRAGGLER
+  // seconds) does not set it: it walks at full speed and catches up, instead of holding
+  // the others to a crawl (KAN-136). And nobody outruns the group's slowest kind of unit (a wagon:
+  // the troops keep within its reach even when it is the one behind).
+  const times = plan.map(q => q.time).sort((a, b) => a - b);
+  const middle = times.length ? times[(times.length - 1) >> 1] : 0;
+  const limit = middle * 1.5 + STRAGGLER;
   let time = 0;
-  for (const q of plan) time = Math.max(time, q.time);
+  for (const q of plan) if (q.time <= limit) time = Math.max(time, q.time);
+  let slowest = Infinity;
+  for (const u of units) slowest = Math.min(slowest, UNITS[u.type].speed);
   for (const u of units) lastGoal.set(u, goalTile);
   for (const { u, end, path, time: own } of plan) {
     u.path = path;
     u.dest = [end[0] | 0, end[1] | 0];
     u.end = end;
-    u.gsp = time > 0 ? Math.max(MIN_PACE, Math.min(1, own / time)) : 1;
+    const pace =
+      time > 0 && own <= limit
+        ? Math.max(MIN_PACE, Math.min(1, own / time))
+        : 1;
+    u.gsp = Math.min(pace, slowest / UNITS[u.type].speed);
     u.tgt = 0;
     u.ftgt = 0;
     u.slot = -1;
