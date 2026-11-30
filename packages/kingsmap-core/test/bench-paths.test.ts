@@ -3,7 +3,7 @@ import { createGame, type Game } from '../src/index';
 import type { Unit } from '../src/sim/world/types';
 import { addUnit } from '../src/sim/world/entities';
 import { walkable } from '../src/sim/world/terrain';
-import { orderMove } from '../src/sim/systems/movement';
+import { lookStats, orderMove } from '../src/sim/systems/movement';
 import { searchStats } from '../src/sim/systems/pathfinding';
 
 /**
@@ -52,4 +52,39 @@ describe('path benchmark', () => {
       );
       expect(us.every(u => u.path && u.path.length)).toBe(true);
     });
+
+  it('march: 200 units in 5 groups crossing the map, ms per tick', () => {
+    const game = createGame({ seed: 7, headless: true, humans: { 0: 'a' } });
+    for (const p of game.world.players) if (p.id !== 0) p.alive = false;
+    const groups: [number, number, number, number][] = [
+      [37, 64, 100, 20],
+      [60, 40, 10, 10],
+      [80, 30, 20, 70],
+      [20, 20, 100, 70],
+      [100, 50, 30, 40],
+    ];
+    const all: Unit[] = [];
+    for (const [x0, y0, tx, ty] of groups) {
+      const us = army(game, 40, x0, y0);
+      orderMove(us, tx, ty, 'move');
+      all.push(...us);
+    }
+    const ticks = 150;
+    lookStats.looks = 0;
+    lookStats.lines = 0;
+    let ms = 0;
+    for (let i = 0; i < ticks; i++) {
+      for (const u of all) {
+        u.hp = u.maxhp;
+        u.supplied = true;
+      }
+      const t0 = performance.now();
+      game.step();
+      ms += performance.now() - t0;
+    }
+    console.log(
+      `march: ${(ms / ticks).toFixed(2)} ms/tick, ${(lookStats.looks / ticks).toFixed(0)} looks and ${(lookStats.lines / ticks).toFixed(0)} lines checked per tick, hash ${game.hash()}`,
+    );
+    expect(all.some(u => u.path && u.path.length)).toBe(true);
+  });
 });

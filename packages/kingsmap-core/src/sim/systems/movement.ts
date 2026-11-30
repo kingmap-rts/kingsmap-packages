@@ -1,8 +1,9 @@
 /** Moving along paths and move/attack orders. */
 import type { Building, Entity, Tile, Unit } from '../world/types';
-import { MAP_H, MAP_W } from '../config/map';
+import { MAP_H, MAP_W, Terrain } from '../config/map';
+import { ROAD_PACE } from '../config/network';
 import { UNITS } from '../config/units';
-import { G } from '../state';
+import { G, bridgeMap, roadMap, terrainMap } from '../state';
 import { laneExit, onLane, overWater, stepsAshore } from './bridges';
 import { bodiesNear, bodyR, partingBlows } from './combat';
 import {
@@ -74,6 +75,15 @@ export function turn(u: Unit, dx: number, dy: number) {
 /** how many tiles ahead along its path a unit looks for a straight way (KAN-136) */
 const LOOK = 4;
 
+// enum codes read once (KAN-88: the CommonJS re-export getters are slow per tile)
+const PLAIN = Terrain.Plain;
+const FOREST = Terrain.Forest;
+const WATER = Terrain.Water;
+
+/** how often marches looked ahead and how many straight lines they checked (not simulation state:
+ * benchmarks read it) */
+export const lookStats = { looks: 0, lines: 0 };
+
 /** a path this short (or the last this many tiles of a longer one) is walked tile by tile */
 const TAIL = 6;
 
@@ -92,6 +102,7 @@ function aheadOf(e: Unit, p: Tile[]): number {
   // the last stretch is walked tile by tile: there the ranks form and fights start as before
   const last = Math.min(LOOK, p.length - TAIL);
   if (last < 1) return 0;
+  lookStats.looks++;
   let slow = paceAt(tileIndex(e.x | 0, e.y | 0));
   for (let k = 0; k <= last; k++) {
     if (overWater(p[k][0], p[k][1])) return 0;
@@ -110,6 +121,7 @@ function straight(
   y1: number,
   slow: number,
 ) {
+  lookStats.lines++;
   const dx = x1 - x0;
   const dy = y1 - y0;
   const l = vecLen(dx, dy);
@@ -118,8 +130,12 @@ function straight(
   const sx = (-dy / l) * STRIP;
   const sy = (dx / l) * STRIP;
   const n = Math.ceil(l * 4);
-  // the strip's three lines step through mostly the same tiles: each tile is checked once in a row
-  let last = -1;
+  // each of the strip's three lines steps through mostly the same tiles from one point to the
+  // next: a tile its line has just checked is not checked again (the answer is the same, only
+  // sooner, KAN-136)
+  let m0 = -1;
+  let m1 = -1;
+  let m2 = -1;
   for (let i = 0; i <= n; i++) {
     const x = x0 + (dx * i) / n;
     const y = y0 + (dy * i) / n;
@@ -128,9 +144,22 @@ function straight(
       const py = (y + sy * side) | 0;
       if (!inBounds(px, py)) return false;
       const k = tileIndex(px, py);
-      if (k === last) continue;
-      last = k;
-      if (!walkable(px, py) || overWater(px, py) || paceAt(k) < slow)
+      if (side < 0) {
+        if (k === m0) continue;
+        m0 = k;
+      } else if (side > 0) {
+        if (k === m2) continue;
+        m2 = k;
+      } else {
+        if (k === m1) continue;
+        m1 = k;
+      }
+      // walkable and off a bridge's water, read straight from the maps: plain, forest, or a
+      // bridge over anything but water
+      const t = terrainMap[k];
+      if (t !== PLAIN && t !== FOREST && (bridgeMap[k] !== 1 || t === WATER))
+        return false;
+      if ((roadMap[k] === 1 ? ROAD_PACE : t === FOREST ? 0.75 : 1) < slow)
         return false;
     }
   }
