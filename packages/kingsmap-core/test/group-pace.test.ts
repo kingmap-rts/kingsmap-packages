@@ -25,18 +25,20 @@ function blank() {
 }
 
 describe("a group's pace (KAN-136)", () => {
-  it('a unit far behind does not hold the ones in front to a crawl', () => {
-    blank();
-    // two soldiers near the spot, one far back
-    const a = addUnit('inf', 0, 40.5, 40.5);
-    const b = addUnit('inf', 0, 40.5, 42.5);
-    const far = addUnit('inf', 0, 10.5, 41.5);
-    orderMove([a, b, far], 50, 41, 'move');
-    // everyone at full speed (they used to walk at a third of it, so as to arrive with the one behind)
-    expect(a.gsp).toBe(1);
-    expect(b.gsp).toBe(1);
-    expect(far.gsp).toBe(1);
-  });
+  for (const front of [10, 20, 40])
+    for (const gap of [3, 6, 15, 25])
+      it(`two ${front} tiles from the spot, one ${gap} tiles behind them: nobody slows down`, () => {
+        blank();
+        const a = addUnit('inf', 0, 80.5 - front, 40.5);
+        const b = addUnit('inf', 0, 80.5 - front, 42.5);
+        const back = addUnit('inf', 0, 80.5 - front - gap, 41.5);
+        orderMove([a, b, back], 80, 41, 'move');
+        // everyone at full speed (0.28.0 still slowed the two in front to 0.5-0.8 of it, 0.27.0 down
+        // to a third, so as to arrive with the one behind)
+        expect(a.gsp).toBe(1);
+        expect(b.gsp).toBe(1);
+        expect(back.gsp).toBe(1);
+      });
 
   it('a group that sets off together still arrives together', () => {
     blank();
