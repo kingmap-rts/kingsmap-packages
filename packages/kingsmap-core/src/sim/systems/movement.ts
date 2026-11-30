@@ -386,6 +386,13 @@ const RANK = 1.4;
  * not spread out as if each were a squad (KAN-136) */
 const RANK_SOLDIER = 0.9;
 
+/**
+ * The tile each unit's last group order sent it to (KAN-136): an order to that same tile, the group
+ * standing in its ranks, changes nothing. Keyed by the unit object (several matches in one process
+ * never share it); every client gives the same orders from the start, so every client keeps the same.
+ */
+const lastGoal = new WeakMap<Unit, number>();
+
 /** two exact places closer than this share of the room between ranks count as one */
 const CLOSE = 0.8;
 
@@ -473,13 +480,17 @@ export function orderMove(
     dx /= dl;
     dy /= dl;
   }
-  // the whole group already stands in its ranks round this spot: the order changes nothing, so
-  // nobody is shuffled to a new place. (Its middle may lie off the spot: where water or a mountain
-  // is in the way the ranks stand where the ground lets them, KAN-136.)
+  // the whole group was sent to this very tile last time and stands in its ranks round it: the
+  // order changes nothing, so nobody is shuffled to a new place (KAN-57). Sent anywhere else, even
+  // a tile off, it goes there: a click near standing troops is an order like any other (KAN-136;
+  // the spot used to count as "the same" anywhere within the ranks' reach, about 4 tiles for one
+  // soldier, so a click that near did nothing)
+  const goalTile = tileIndex(tx, ty);
   const reach = 3 + Math.sqrt(n * 2) * 0.8;
   if (
     units.every(
       u =>
+        lastGoal.get(u) === goalTile &&
         !u.tgt &&
         !(u.path && u.path.length) &&
         !!u.end &&
@@ -630,6 +641,7 @@ export function orderMove(
   // or a forest on its way counted in), so the ranks reach their places together
   let time = 0;
   for (const q of plan) time = Math.max(time, q.time);
+  for (const u of units) lastGoal.set(u, goalTile);
   for (const { u, end, path, time: own } of plan) {
     u.path = path;
     u.dest = [end[0] | 0, end[1] | 0];
