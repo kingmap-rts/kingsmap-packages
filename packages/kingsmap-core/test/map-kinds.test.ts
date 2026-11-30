@@ -216,9 +216,11 @@ describe('map kinds', () => {
         posts.reduce((a, b) => a + b, 0),
         posts.join(','),
       ).toBeGreaterThanOrEqual(15);
+      // most realms get past their first post; on islands a few stay on one longer (seeds 1-5 give
+      // 5-9 realms with two or more, this one 4 since KAN-136 opened the corner-only necks of land)
       expect(
         posts.filter(n => n >= 2).length,
         posts.join(','),
-      ).toBeGreaterThanOrEqual(5);
+      ).toBeGreaterThanOrEqual(map === MapKind.Archipelago ? 4 : 5);
     });
 });

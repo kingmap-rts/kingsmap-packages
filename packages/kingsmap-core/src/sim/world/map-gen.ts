@@ -206,6 +206,71 @@ function shape(kind: MapKind, starts: Tile[]) {
   for (const [sx, sy] of starts) plainDisc(sx, sy, 4);
 }
 
+/**
+ * Land that meets only across a tile corner, with water on the other two tiles of the corner
+ * (KAN-136): A* never cuts a corner, so troops cannot step across it, yet the painted coast (a
+ * blurred field) mostly draws it as one piece of land - an isthmus between a lake and a river that
+ * the army walks round. Each such corner gets one of its water tiles turned to plain, so the land
+ * there is two tiles wide where it looks joined; the water's own link across that corner was a
+ * corner-only one too, so no sea or river is cut that was joined before. Of two water tiles the one
+ * with fewer water tiles beside it (the thinner end) goes, the first of them on a tie. Corners of
+ * mountains only stay closed (a wall of peaks is drawn as one). Repeats until no such corner is left
+ * (each pass only removes water, so it ends). Returns the tiles turned to land.
+ */
+export function openDiagonals(): number {
+  const ground = (x: number, y: number) => {
+    const t = terrainMap[tileIndex(x, y)];
+    return t === Terrain.Plain || t === Terrain.Forest;
+  };
+  const water = (x: number, y: number) =>
+    terrainMap[tileIndex(x, y)] === Terrain.Water;
+  const wet = (x: number, y: number) => {
+    let n = 0;
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ])
+      if (inBounds(x + dx, y + dy) && water(x + dx, y + dy)) n++;
+    return n;
+  };
+  let opened = 0;
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let y = 0; y < MAP_H - 1; y++)
+      for (let x = 0; x < MAP_W - 1; x++) {
+        // the corner's four tiles: a b / c d
+        const a = ground(x, y);
+        const b = ground(x + 1, y);
+        const c = ground(x, y + 1);
+        const d = ground(x + 1, y + 1);
+        let shut: Tile[];
+        if (a && d && !b && !c)
+          shut = [
+            [x + 1, y],
+            [x, y + 1],
+          ];
+        else if (b && c && !a && !d)
+          shut = [
+            [x, y],
+            [x + 1, y + 1],
+          ];
+        else continue;
+        const open = shut.filter(([sx, sy]) => water(sx, sy));
+        if (!open.length) continue;
+        let [ox, oy] = open[0];
+        if (open.length > 1 && wet(open[1][0], open[1][1]) < wet(ox, oy))
+          [ox, oy] = open[1];
+        terrainMap[tileIndex(ox, oy)] = Terrain.Plain;
+        depositMap[tileIndex(ox, oy)] = 0;
+        opened++;
+        changed = true;
+      }
+  }
+  return opened;
+}
+
 export function genMap(kind: MapKind = MapKind.Continent) {
   const s = matchState.seed % 10000;
   for (let y = 0; y < MAP_H; y++)
@@ -409,6 +474,8 @@ export function genMap(kind: MapKind = MapKind.Continent) {
   }
   // the walls go up again over the patches and fields that wandered into them (ridge, cross)
   if (kind === MapKind.Ridge || kind === MapKind.Cross) shape(kind, starts);
+  // no land joined only across a corner of water: it looks joined but troops cannot pass (KAN-136)
+  openDiagonals();
   genSites(starts, kind);
   matchState.landTiles = 0;
   for (let k = 0; k < TILES; k++)
