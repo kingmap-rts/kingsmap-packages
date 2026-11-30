@@ -23,42 +23,52 @@ export const closedIn = new Int32Array(TILES);
 
 export let searchNo = 0;
 
+/** tiles A* expanded since the last reset (not simulation state: benchmarks read it) */
+export const searchStats = { expanded: 0, settled: 0 };
+
+/** tiles the last findPath expanded (a group order reads it to tell open ground from a detour) */
+export let lastSearch = 0;
+
 export const heapKeys: number[] = [];
 
 export const heapVals: number[] = [];
 
+/** push k with value v (sift up by moving the parents down into the hole: no swaps, no garbage) */
 export function heapPush(k: number, v: number) {
+  let i = heapKeys.length;
   heapKeys.push(k);
   heapVals.push(v);
-  let i = heapKeys.length - 1;
   while (i > 0) {
     const p = (i - 1) >> 1;
-    if (heapVals[p] <= heapVals[i]) break;
-    [heapKeys[p], heapKeys[i]] = [heapKeys[i], heapKeys[p]];
-    [heapVals[p], heapVals[i]] = [heapVals[i], heapVals[p]];
+    if (heapVals[p] <= v) break;
+    heapKeys[i] = heapKeys[p];
+    heapVals[i] = heapVals[p];
     i = p;
   }
+  heapKeys[i] = k;
+  heapVals[i] = v;
 }
 
+/** pop the key of the smallest value (the last entry sifts down into the root's hole) */
 export function heapPop() {
   const top = heapKeys[0];
   const lk = heapKeys.pop()!;
   const lv = heapVals.pop()!;
-  if (heapKeys.length) {
-    heapKeys[0] = lk;
-    heapVals[0] = lv;
+  const n = heapKeys.length;
+  if (n) {
     let i = 0;
     for (;;) {
       const l = 2 * i + 1;
+      if (l >= n) break;
       const r = l + 1;
-      let m = i;
-      if (l < heapKeys.length && heapVals[l] < heapVals[m]) m = l;
-      if (r < heapKeys.length && heapVals[r] < heapVals[m]) m = r;
-      if (m === i) break;
-      [heapKeys[m], heapKeys[i]] = [heapKeys[i], heapKeys[m]];
-      [heapVals[m], heapVals[i]] = [heapVals[i], heapVals[m]];
+      const m = r < n && heapVals[r] < heapVals[l] ? r : l;
+      if (heapVals[m] >= lv) break;
+      heapKeys[i] = heapKeys[m];
+      heapVals[i] = heapVals[m];
       i = m;
     }
+    heapKeys[i] = lk;
+    heapVals[i] = lv;
   }
   return top;
 }
@@ -127,12 +137,102 @@ function roadEstimate(oct: number, from: number, to: number) {
   return Math.min(oct, oct * ROAD_COST + off * (1 - ROAD_COST));
 }
 
+/**
+ * A group's guide (KAN-136): the cost of the cheapest walk from a tile to the group's target, for
+ * every tile settled by one search back from the target (Dijkstra over the same step costs as A*).
+ * It serves a group order twice. Its places in the ranks are taken only where the target is
+ * reached by a short walk (not on the far bank of a river beside it), and every unit's A* to its
+ * place uses it as an estimate: from a tile x to a place p, the walk is at least
+ * field(x) - field(p) (else going on from p to the target would beat field(x)). That estimate never
+ * overshoots and is as tight as the walk itself when p lies near the target, so A* walks straight
+ * down the way round a lake instead of searching the whole shore first; the path it finds costs the
+ * same as without it.
+ */
+export const fieldD = new Float32Array(TILES);
+/** a tile's fieldD is final in the field with this number */
+export const fieldIn = new Int32Array(TILES);
+const fieldSeen = new Int32Array(TILES);
+const fieldNeed = new Int32Array(TILES);
+let fieldNo = 0;
+
+/**
+ * Searches back from (tx, ty) (a walkable tile) until every tile of `need` is settled (or found
+ * out of reach), then `slack` further, and at least out to `floor` from the target. With a `box`
+ * (x0, y0, x1, y1, inclusive) it never leaves that box. Returns the field's number (for fieldIn and
+ * findPath's `guide`).
+ */
+export function guideField(
+  tx: number,
+  ty: number,
+  need: readonly number[],
+  slack: number,
+  floor: number,
+  box?: readonly [number, number, number, number],
+): number {
+  fieldNo++;
+  const no = fieldNo;
+  let left = 0;
+  for (const k of need)
+    if (fieldNeed[k] !== no) {
+      fieldNeed[k] = no;
+      left++;
+    }
+  let limit = left ? Infinity : floor;
+  const t = tileIndex(tx, ty);
+  heapKeys.length = 0;
+  heapVals.length = 0;
+  fieldD[t] = 0;
+  fieldSeen[t] = no;
+  heapPush(t, 0);
+  while (heapKeys.length) {
+    const cur = heapPop();
+    if (fieldIn[cur] === no) continue;
+    const d = fieldD[cur];
+    if (d > limit) break;
+    fieldIn[cur] = no;
+    searchStats.settled++;
+    if (fieldNeed[cur] === no && --left === 0)
+      limit = Math.max(d + slack, floor);
+    const cx = cur % MAP_W;
+    const cy = (cur / MAP_W) | 0;
+    // a unit steps from the neighbour onto cur: the step costs what entering cur costs
+    const enter =
+      roadMap[cur] === 1 ? ROAD_COST : terrainMap[cur] === FOREST ? 1.3 : 1;
+    for (const [dx, dy, c] of NEIGHBOURS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (box && (nx < box[0] || ny < box[1] || nx > box[2] || ny > box[3]))
+        continue;
+      if (!walkable(nx, ny)) continue;
+      if (dx && dy && (!walkable(cx + dx, cy) || !walkable(cx, cy + dy)))
+        continue;
+      const ni = tileIndex(nx, ny);
+      if (fieldIn[ni] === no) continue;
+      const nd = d + c * enter;
+      if (fieldSeen[ni] !== no || nd < fieldD[ni]) {
+        fieldSeen[ni] = no;
+        fieldD[ni] = nd;
+        heapPush(ni, nd);
+      }
+    }
+  }
+  heapKeys.length = 0;
+  heapVals.length = 0;
+  return no;
+}
+
+/** the walk from tile k to the field's target, or -1 where the field did not settle it */
+export const fieldAt = (no: number, k: number) =>
+  fieldIn[k] === no ? fieldD[k] : -1;
+
 export function findPath(
   sx: number,
   sy: number,
   tx: number,
   ty: number,
+  guide = 0,
 ): Tile[] | null {
+  lastSearch = 0;
   const s = nearestPass(sx, sy);
   const t = nearestPass(tx, ty);
   if (!s || !t) return null;
@@ -158,6 +258,8 @@ export function findPath(
     ) > 0;
   // the goal's own walk from the nearest road: no way by road avoids it
   const toRoad = roadDist[ti];
+  // a group's field settled the goal: field(x) - field(goal) is a second estimate (see fieldD)
+  const base = guide && fieldIn[ti] === guide ? fieldD[ti] : -1;
   searchNo++;
   heapKeys.length = 0;
   heapVals.length = 0;
@@ -180,6 +282,7 @@ export function findPath(
     }
     if (closedIn[cur] === searchNo) continue;
     closedIn[cur] = searchNo;
+    searchStats.expanded++;
     const cx = cur % MAP_W;
     const cy = (cur / MAP_W) | 0;
     const hx = Math.abs(cx - tx);
@@ -207,20 +310,20 @@ export function findPath(
         cameFrom[ni] = cur;
         const ax = Math.abs(nx - tx);
         const ay = Math.abs(ny - ty);
-        heapPush(
-          ni,
-          roads
-            ? ng +
-                roadEstimate(
-                  Math.max(ax, ay) + 0.414 * Math.min(ax, ay),
-                  roadDist[ni],
-                  toRoad,
-                )
-            : ng + Math.max(ax, ay) + 0.414 * Math.min(ax, ay),
-        );
+        let est = roads
+          ? roadEstimate(
+              Math.max(ax, ay) + 0.414 * Math.min(ax, ay),
+              roadDist[ni],
+              toRoad,
+            )
+          : Math.max(ax, ay) + 0.414 * Math.min(ax, ay);
+        if (base >= 0 && fieldIn[ni] === guide)
+          est = Math.max(est, fieldD[ni] - base);
+        heapPush(ni, ng + est);
       }
     }
   }
+  lastSearch = it;
   const end = found ? ti : best;
   if (end === si) return null;
   const out: Tile[] = [];

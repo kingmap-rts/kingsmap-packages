@@ -5,10 +5,17 @@ import { UNITS } from '../config/units';
 import { G } from '../state';
 import { laneExit, onLane, overWater, stepsAshore } from './bridges';
 import { bodiesNear, bodyR, partingBlows } from './combat';
-import { findPath } from './pathfinding';
+import {
+  fieldAt,
+  findPath,
+  guideField,
+  lastSearch,
+  nearestPass,
+} from './pathfinding';
 import {
   detAtan2,
   dist,
+  inBounds,
   segmentDist,
   tileIndex,
   vecLen,
@@ -64,6 +71,72 @@ export function turn(u: Unit, dx: number, dy: number) {
   u.hy = y / l;
 }
 
+/** how many tiles ahead along its path a unit looks for a straight way (KAN-136) */
+const LOOK = 4;
+
+/** a path this short (or the last this many tiles of a longer one) is walked tile by tile */
+const TAIL = 6;
+
+/** half the width of the strip a straight way must keep clear, tiles (a unit's body) */
+const STRIP = 0.3;
+
+/**
+ * The farthest index k (at most LOOK, never the path's last tile, whose end is exact; none on the
+ * path's last TAIL tiles) such that the
+ * unit can walk from where it stands straight to the centre of p[k]: the strip STRIP either side of
+ * that line stays on walkable tiles off the bridges' water, and none of them is slower going than the
+ * path's own tiles up to p[k] (so a way along a road never cuts across the grass or a forest beside
+ * it). 0 when no tile past the next is in a straight line.
+ */
+function aheadOf(e: Unit, p: Tile[]): number {
+  // the last stretch is walked tile by tile: there the ranks form and fights start as before
+  const last = Math.min(LOOK, p.length - TAIL);
+  if (last < 1) return 0;
+  let slow = paceAt(tileIndex(e.x | 0, e.y | 0));
+  for (let k = 0; k <= last; k++) {
+    if (overWater(p[k][0], p[k][1])) return 0;
+    slow = Math.min(slow, paceAt(tileIndex(p[k][0], p[k][1])));
+  }
+  for (let k = last; k >= 1; k--)
+    if (straight(e.x, e.y, p[k][0] + 0.5, p[k][1] + 0.5, slow)) return k;
+  return 0;
+}
+
+/** can a unit walk straight from (x0, y0) to (x1, y1), at least at pace `slow` all the way */
+function straight(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  slow: number,
+) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const l = vecLen(dx, dy);
+  if (l < 1e-6) return true;
+  // across the way, the strip's half width
+  const sx = (-dy / l) * STRIP;
+  const sy = (dx / l) * STRIP;
+  const n = Math.ceil(l * 4);
+  // the strip's three lines step through mostly the same tiles: each tile is checked once in a row
+  let last = -1;
+  for (let i = 0; i <= n; i++) {
+    const x = x0 + (dx * i) / n;
+    const y = y0 + (dy * i) / n;
+    for (let side = -1; side <= 1; side++) {
+      const px = (x + sx * side) | 0;
+      const py = (y + sy * side) | 0;
+      if (!inBounds(px, py)) return false;
+      const k = tileIndex(px, py);
+      if (k === last) continue;
+      last = k;
+      if (!walkable(px, py) || overWater(px, py) || paceAt(k) < slow)
+        return false;
+    }
+  }
+  return true;
+}
+
 /** the last waypoint counts as reached this close to its centre (to the exact end point: END) */
 const ARRIVE = 0.25;
 const END = 0.06;
@@ -103,6 +176,25 @@ export function followPath(e: Unit, speed: number, dt: number) {
   // A* never cuts a corner.
   while (p.length > 1 && (e.x | 0) === p[0][0] && (e.y | 0) === p[0][1])
     p.shift();
+  // a unit that cut a bend stands on a tile further along: the tiles before it are behind it
+  // (KAN-136; the path keeps every tile still ahead, for the bridges and roads that read it)
+  const ex = e.x | 0;
+  const ey = e.y | 0;
+  for (let i = Math.min(LOOK, p.length - 2); i > 0; i--)
+    if (p[i][0] === ex && p[i][1] === ey) {
+      p.splice(0, i + 1);
+      break;
+    }
+  // heads for the farthest of the next tiles it can walk to in a straight line instead of from
+  // tile centre to tile centre: no zig-zag along the grid (string pulling)
+  // (only on a march: a unit closing in on a foe keeps to the tiles, so a group spreads round it
+  // instead of lining up on one straight way)
+  const ahead = e.tgt || e.ftgt ? 0 : aheadOf(e, p);
+  if (ahead > 0) {
+    const [ax, ay] = p[ahead];
+    if (moveToward(e, ax + 0.5, ay + 0.5, speed, dt)) p.splice(0, ahead + 1);
+    return !p.length;
+  }
   const [wx, wy] = p[0];
   // a group march ends at the unit's exact place in the ranks, not at its tile's centre
   const exact =
@@ -165,6 +257,30 @@ function freeTile(
       return [x + ox, y + oy];
   return null;
 }
+
+/** a group of this many units or more finds its ways with the group's field (see fieldD) */
+const GUIDED = 3;
+
+/** how much further than its farthest unit a group's field reaches, in steps of walk */
+const GUIDE_SLACK = 12;
+
+/** a group's march counts as one round an obstacle when the probe A* expands more tiles than
+ * this many times its path's length plus PROBE_PLUS */
+const PROBE_TIMES = 8;
+const PROBE_PLUS = 60;
+
+/** is any tile within r of (x, y) (a square) one troops cannot stand on */
+function blockedNear(x: number, y: number, r: number) {
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++)
+      if (inBounds(x + dx, y + dy) && !walkable(x + dx, y + dy)) return true;
+  return false;
+}
+
+/** a place in the ranks counts as near the target when the walk there is at most this many times
+ * the straight way, plus NEAR_PLUS steps (else it lies across water from the target) */
+const NEAR_TIMES = 1.5;
+const NEAR_PLUS = 3;
 
 /** room between neighbouring squads in a marching group's ranks, tiles (a squad is 1 tile wide) */
 const RANK = 1.4;
@@ -252,10 +368,10 @@ export function orderMove(
     dy /= dl;
   }
   // the whole group already stands in its ranks round this spot: the order changes nothing, so
-  // nobody is shuffled to a new place
+  // nobody is shuffled to a new place. (Its middle may lie off the spot: where water or a mountain
+  // is in the way the ranks stand where the ground lets them, KAN-136.)
   const reach = 3 + Math.sqrt(n * 2) * 0.8;
   if (
-    onSpot &&
     units.every(
       u =>
         !u.tgt &&
@@ -290,6 +406,56 @@ export function orderMove(
   const sorted = [...units].sort((a, b) => along(b) - along(a) || a.id - b.id);
   const taken = new Set<number>();
   const plan: { u: Unit; end: Tile; path: Tile[] | null; time: number }[] = [];
+  // the group's field from the target tile (KAN-136). The ranks reach this far from the target
+  // (and the spiral a few tiles more): where water or a mountain lies within it, a place there may
+  // be across water from the target, and the field tells which. On a march round an obstacle (the
+  // A* of the unit in the group's middle searched far more tiles than its way is long) the field
+  // also reaches back to every unit and guides each one's A* down the way.
+  const goal = nearestPass(tx, ty);
+  const slotR = Math.ceil(
+    vecLen(((cols - 1) / 2) * RANK, (Math.ceil(n / cols) - 1) * RANK) + 6,
+  );
+  let guided = false;
+  if (goal && n >= GUIDED) {
+    let lead = units[0];
+    for (const u of units)
+      if (dist(u.x, u.y, cx, cy) < dist(lead.x, lead.y, cx, cy)) lead = u;
+    const probe = findPath(lead.x | 0, lead.y | 0, goal[0], goal[1]);
+    guided = !!probe && lastSearch > probe.length * PROBE_TIMES + PROBE_PLUS;
+  }
+  const field =
+    goal && (guided || blockedNear(goal[0], goal[1], slotR))
+      ? guideField(
+          goal[0],
+          goal[1],
+          guided ? units.map(u => tileIndex(u.x | 0, u.y | 0)) : [],
+          GUIDE_SLACK,
+          slotR * NEAR_TIMES + NEAR_PLUS,
+          // only the places matter: the walk to them inside their square
+          guided
+            ? undefined
+            : [
+                goal[0] - slotR,
+                goal[1] - slotR,
+                goal[0] + slotR,
+                goal[1] + slotR,
+              ],
+        )
+      : 0;
+  // a place reached from the target by a short walk: not on the far bank of a river beside it
+  const near = (x: number, y: number) => {
+    if (!field || !goal) return true;
+    if (!inBounds(x, y)) return false;
+    const d = fieldAt(field, tileIndex(x, y));
+    if (d < 0) return false;
+    const ox = Math.abs(x - goal[0]);
+    const oy = Math.abs(y - goal[1]);
+    return (
+      d <=
+      (Math.max(ox, oy) + 0.414 * Math.min(ox, oy)) * NEAR_TIMES + NEAR_PLUS
+    );
+  };
+  const stand = (x: number, y: number) => dry(x, y) && near(x, y);
   // a group ordered onto its own spot: each place goes to the unit standing nearest to it, so units
   // already in their places stay put (KAN-57)
   const free = onSpot ? [...units].sort((a, b) => a.id - b.id) : [];
@@ -304,15 +470,18 @@ export function orderMove(
       let ey = py + ay * lat - dy * r * RANK;
       ex = Math.max(0.5, Math.min(MAP_W - 0.5, ex));
       ey = Math.max(0.5, Math.min(MAP_H - 0.5, ey));
-      // its place falls on water, a bridge, a mountain or a mate's tile: the nearest free walkable
+      // its place falls on water, a bridge, a mountain, a mate's tile or across water from the target
+      // (KAN-136): the nearest free walkable
       // tile off the bridges (a unit standing on a bridge's single file would bar it, KAN-59)
       let gx = ex | 0;
       let gy = ey | 0;
       let exact = true;
-      if (!dry(gx, gy) || taken.has(tileIndex(gx, gy))) {
+      if (!stand(gx, gy) || taken.has(tileIndex(gx, gy))) {
         exact = false;
         const spot =
-          freeTile(gx, gy, taken, dry) || freeTile(gx, gy, taken, walkable);
+          freeTile(gx, gy, taken, stand) ||
+          freeTile(gx, gy, taken, dry) ||
+          freeTile(gx, gy, taken, walkable);
         if (spot) [gx, gy] = spot;
       }
       taken.add(tileIndex(gx, gy));
@@ -329,7 +498,7 @@ export function orderMove(
             k = i;
         u = free.splice(k, 1)[0];
       }
-      const path = findPath(u.x | 0, u.y | 0, gx, gy);
+      const path = findPath(u.x | 0, u.y | 0, gx, gy, guided ? field : 0);
       plan.push({
         u,
         end,
