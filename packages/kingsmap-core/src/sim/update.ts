@@ -645,10 +645,36 @@ function meleeStep(u: Unit, t: Unit, d: number, spd: number, dt: number) {
     u.chT += dt;
   else if (nd <= S.range) u.chT = 0;
   if (!u.ftgt && u.chT > GIVE_UP) {
+    const was = u.tgt;
     dropTarget(u);
-    // and do not take the same chase up again at once
-    u.scan = 2;
+    // a foe striking it from close by is answered at once; else it does not take the same chase
+    // up again at once
+    const by = strikerOf(u, was);
+    if (by) u.tgt = by.id;
+    else u.scan = 2;
   }
+}
+
+/**
+ * the foe u turns on when it gives a chase up: one that fights it from close by, else the nearest
+ * foe unit within its reach (never `not`, the one it gave up)
+ */
+function strikerOf(u: Unit, not: number): Unit | null {
+  const reach = UNITS[u.type].range + 0.5;
+  let best: Unit | null = null;
+  let bd = Infinity;
+  for (const i of unitsNear(u.x, u.y, 2.5)) {
+    const e = G.units[i];
+    if (e === u || e.dead || e.id === not || !hostile(e.owner, u.owner))
+      continue;
+    const d = dist(e.x, e.y, u.x, u.y);
+    if (e.tgt === u.id && d <= 2.5) return e;
+    if (d <= reach && d < bd) {
+      bd = d;
+      best = e;
+    }
+  }
+  return best;
 }
 
 /**

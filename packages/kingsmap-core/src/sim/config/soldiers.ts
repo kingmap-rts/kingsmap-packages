@@ -31,9 +31,6 @@ export const SOLDIER_PACE = 1.6;
 /** a soldier this far from his place is put back on it at once (a squad that was moved by fiat) */
 export const SNAP = 8;
 
-/** a blade that lands throws its victim back this far (he may then be out of the next one's reach) */
-export const KNOCK = 0.06;
-
 /** soldiers of foes never stand closer than this, centre to centre: bodies do not pass through */
 export const BODY_GAP = 2 * SOLDIER_R;
 

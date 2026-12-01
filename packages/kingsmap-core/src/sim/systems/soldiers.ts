@@ -6,8 +6,8 @@
  * - in a fight he picks a foe soldier near his place, steps up to him (never farther than LEASH from
  *   his place) and, once the foe's body is within his blade's reach, starts a swing;
  * - the swing comes down WIND later and lands only if the foe's body is still within reach then (a
- *   foe knocked back, stepping off or already dead is missed); a blade that lands takes the foe
- *   soldier's own health and throws him back a little;
+ *   foe stepping off or already dead is missed); a blade that lands takes the foe soldier's own
+ *   health (the front end shows him reel from it);
  * - bodies are circles (SOLDIER_R) that foes cannot pass through;
  * - a soldier whose health runs out falls: the squad's head count drops by him alone.
  *
@@ -22,7 +22,6 @@ import {
   FILE_STEP,
   FOE_LOOK,
   FORM,
-  KNOCK,
   LEASH,
   MATE_GAP,
   REACH,
@@ -46,7 +45,7 @@ import { hostile } from './diplomacy';
 /** a soldier this near where he is going stands still, tiles */
 const SETTLE = 0.04;
 /** in a fight: near enough to the spot facing his foe, and to his place in the ranks */
-const FIGHT_SETTLE = 0.08;
+const FIGHT_SETTLE = 0.12;
 const FIGHT_SLACK = 0.2;
 
 const newSoldier = (k: number, x: number, y: number, hp: number): Soldier => ({
@@ -417,9 +416,6 @@ const plan = (
 const starts: Soldier[] = [];
 const stepped: number[] = [];
 const snapped = new Set<Soldier>();
-/** soldiers thrown back by a blow this tick, and how far (x, y) */
-const knocked: Soldier[] = [];
-const knocks: number[] = [];
 
 /** every live soldier in a fight this tick, with his unit: bodies push each other apart */
 const bodies: Soldier[] = [];
@@ -562,10 +558,6 @@ export function stepSoldiers(dt: number) {
   // where each stands after his own step: blows and the crowd move him at most PUSH_MAX from there
   stepped.length = 0;
   for (const s of starts) stepped.push(s.x, s.y);
-  for (let i = 0; i < knocked.length; i++)
-    shove(knocked[i], knocks[i * 2], knocks[i * 2 + 1]);
-  knocked.length = 0;
-  knocks.length = 0;
   pushBodies();
   for (let i = 0; i < starts.length; i++) {
     const s = starts[i];
@@ -610,11 +602,8 @@ function land(u: Unit, s: Soldier) {
   if (!UNITS[u.type].noAmmo) u.ammo = Math.max(0, u.ammo - 1 / (u.n || 1));
   // the charge is spent by its first blow
   u.chg = 0;
-  // he reels back from the blow (once everyone has acted)
-  if (d > 1e-6) {
-    knocked.push(f);
-    knocks.push(((f.x - s.x) / d) * KNOCK, ((f.y - s.y) / d) * KNOCK);
-  }
+  // (he does not move: the front end shows him reel from the blow, the simulation keeps him where
+  // he stands, so nobody shakes under a rain of blows)
   struck.set(t, u.owner);
 }
 
@@ -654,7 +643,8 @@ function pushBodies() {
           if (j <= i) continue;
           const b = bodies[j];
           const ub = bodyUnit[j];
-          const gap = hostile(ua.owner, ub.owner) ? BODY_GAP : MATE_GAP;
+          const foes = hostile(ua.owner, ub.owner);
+          const gap = foes ? BODY_GAP : MATE_GAP;
           const dx = b.x - a.x;
           const dy = b.y - a.y;
           if (Math.abs(dx) >= gap || Math.abs(dy) >= gap) continue;
@@ -663,21 +653,18 @@ function pushBodies() {
           // two soldiers on one spot: they part along a fixed way
           const ux = d > 1e-6 ? dx / d : 1;
           const uy = d > 1e-6 ? dy / d : 0;
-          // a soldier winding up a swing holds his ground; the other gives way
-          const ga = a.sw >= 0 ? 0 : 1;
-          const gb = b.sw >= 0 ? 0 : 1;
-          const g = ga + gb || 2;
-          const push = ((gap - d) / g) * PUSH_SOFT;
-          shove(
-            a,
-            -ux * push * (ga || (g === 2 ? 1 : 0)),
-            -uy * push * (ga || (g === 2 ? 1 : 0)),
-          );
-          shove(
-            b,
-            ux * push * (gb || (g === 2 ? 1 : 0)),
-            uy * push * (gb || (g === 2 ? 1 : 0)),
-          );
+          // between foes, one winding up a swing holds his ground and the other gives way (both
+          // give way when both swing); between mates, one facing a foe holds his ground (two
+          // fighters side by side stay as they are: nobody shakes under his mates' elbows)
+          let ga = foes ? (a.sw >= 0 ? 0 : 1) : a.fu ? 0 : 1;
+          let gb = foes ? (b.sw >= 0 ? 0 : 1) : b.fu ? 0 : 1;
+          if (!ga && !gb) {
+            if (!foes) continue;
+            ga = gb = 1;
+          }
+          const push = ((gap - d) / (ga + gb)) * PUSH_SOFT;
+          if (ga) shove(a, -ux * push, -uy * push);
+          if (gb) shove(b, ux * push, uy * push);
         }
       }
   }
