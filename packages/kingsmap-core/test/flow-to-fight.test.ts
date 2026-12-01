@@ -15,10 +15,12 @@ import {
  * (core 0.30.0, the same scenes) are in the comments.
  */
 describe('back squads reach the fight (KAN-144)', () => {
-  it('40 v 40: nine in ten squads strike within 7 s of the first clash, fighters hold their ground', () => {
+  it('40 v 40: nine in ten squads strike within 9 s of the first clash, fighters hold their ground', () => {
     const s = measure(army40(3), 40);
-    // before: 10.1 s, and 365 shoves of squads standing in a fight
-    expect(s.p90).toBeLessThan(7);
+    // before: 10.1 s, and 365 shoves of squads standing in a fight (soldier-level melee, core 0.32:
+    // wounds spread over the soldiers, the front squads live longer and the last ones wait about
+    // 1.5 s more for a free foe than with 0.31's 7 s)
+    expect(s.p90).toBeLessThan(9);
     expect(s.never).toBe(0);
     expect(s.shoves).toBeLessThan(20);
     // nobody dashes: a squad walks 0.135 tiles a tick

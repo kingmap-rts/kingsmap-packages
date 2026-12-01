@@ -65,6 +65,32 @@ interface EntityBase {
   dead?: boolean;
 }
 
+/**
+ * One soldier of a squad, simulated on his own (soldier-level melee): where he stands, his health,
+ * his swing. His body is a circle (a hitbox); a blade only does harm when it reaches it.
+ */
+export interface Soldier {
+  /** his number in the squad, kept for life (renderers follow a soldier by it) */
+  k: number;
+  /** where he stands, tiles */
+  x: number;
+  y: number;
+  hp: number;
+  /** seconds until he may start his next swing */
+  cd: number;
+  /** world time his current swing started (-1: not swinging); the blade lands a wind-up later */
+  sw: number;
+  /** the foe his swing is aimed at: its unit id and soldier number (0 0: none) */
+  fu: number;
+  fk: number;
+  /** how much harder than plain his current swing lands (a charge, a flank, the rear) */
+  m: number;
+  /** world time a blade last reached him (-9: never) */
+  hit: number;
+  /** 1 while he is on his way somewhere (he walks on until he is there), 0 standing */
+  w: number;
+}
+
 export interface Unit extends EntityBase {
   kind: 'u';
   type: UnitType;
@@ -72,6 +98,11 @@ export interface Unit extends EntityBase {
   n: number;
   /** health of one soldier: a squad's maxhp is n × mhp */
   mhp: number;
+  /**
+   * its soldiers, each with his own place, health and swing; n is their count and hp the sum of
+   * their health (the core keeps them in step). Absent until the core first ticks the unit.
+   */
+  sol?: Soldier[];
   ammo: number;
   /** loot carried by a bandit */
   bag: Bag | null;

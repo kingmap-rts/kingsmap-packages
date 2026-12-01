@@ -7,7 +7,6 @@ import { UNITS } from '../config/units';
 import { G } from '../state';
 import { hostile } from './diplomacy';
 import { findPath } from './pathfinding';
-import { memberLoss } from './squads';
 import { takeable } from './capture';
 import { taskLive } from './sabotage';
 import { dist, segmentDist, tileIndex, vecLen } from '../util/geometry';
@@ -17,6 +16,7 @@ import { lootCarried, centerX, centerY } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
 import { gain } from '../ledger';
 import { unitsNear } from '../world/unitGrid';
+import { woundUnit } from './soldiers';
 
 export function kill(e: Entity, silent?: boolean, by?: number) {
   if (e.dead) return;
@@ -656,9 +656,10 @@ export function hit(
   x1: number,
   y1: number,
 ) {
-  t.hp -= dmg;
   t.lastHit = G.t;
-  if (t.kind === 'u' && t.n > 1) memberLoss(t, owner);
+  // a unit's soldiers take the blow, the one nearest where it came from first
+  if (t.kind === 'u') woundUnit(t, dmg, owner, x1, y1);
+  else t.hp -= dmg;
   G.shots.push({
     x1,
     y1,
@@ -701,7 +702,7 @@ const CHARGE_RUN = 1.5;
 const FLANK = 1.25;
 const REAR = 1.5;
 /** hand-to-hand fights between troops go this much faster than the plain numbers say */
-const MELEE_PACE = 1.25;
+export const MELEE_PACE = 1.25;
 /** soldiers of a squad that strike at full strength in melee; those behind them add half each */
 const FRONT_RANK = 3;
 

@@ -71,7 +71,8 @@ const settled = (u: Unit) =>
   !(u.path && u.path.length) &&
   !u.wps &&
   !!u.end &&
-  Math.hypot(u.x - u.end[0], u.y - u.end[1]) < 1.5;
+  // (a lone soldier may stand a little off his spot when the squads crowd it)
+  Math.hypot(u.x - u.end[0], u.y - u.end[1]) < 2;
 
 describe('attack-move (KAN-61)', () => {
   it('a big army of squads and single soldiers beats every foe on the way and at the spot, then stands there', () => {

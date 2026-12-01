@@ -4,9 +4,15 @@ import { RESOURCES } from '../config/economy';
 import { HEAVY_UNITS } from '../config/units';
 import { G } from '../state';
 import { kill } from './combat';
+import {
+  adoptSoldier,
+  splitSoldiers,
+  syncUnit,
+  takeSoldiers,
+} from './soldiers';
 import { walkTo } from './movement';
 import { findPath } from './pathfinding';
-import { detCos, detSin, dist } from '../util/geometry';
+import { dist } from '../util/geometry';
 import { addUnit } from '../world/entities';
 import { msg } from '../world/events';
 import { walkable } from '../world/terrain';
@@ -39,28 +45,19 @@ export function mergeInto(b: Unit, a: Unit) {
     return;
   }
   if (a.n > room) {
-    // hand over only what fits; the rest stays a smaller squad
-    const per = a.hp / a.n;
+    // hand over only what fits; the rest stays a smaller squad (its soldiers nearest b go)
     const k = room;
     b.ammo = (b.ammo * b.n + a.ammo * k) / (b.n + k);
-    b.hp += per * k;
-    b.n += k;
-    b.maxhp = b.n * b.mhp;
-    if (b.hp > b.maxhp) b.hp = b.maxhp;
-    a.hp -= per * k;
-    a.n -= k;
-    a.maxhp = a.n * a.mhp;
+    takeSoldiers(a, b, k);
     a.joinTo = 0;
     b.solo = false;
     return;
   }
   const tot = b.n + a.n;
   b.ammo = (b.ammo * b.n + a.ammo * a.n) / tot;
-  b.hp += a.hp;
-  b.n = tot;
   b.mhp = Math.max(b.mhp, a.mhp);
-  b.maxhp = b.n * b.mhp;
-  if (b.hp > b.maxhp) b.hp = b.maxhp;
+  // every soldier of a walks over into b's ranks, as he stands
+  takeSoldiers(a, b, a.n);
   if (a.cargo && b.cargo) {
     b.cargo.steel += a.cargo.steel;
     b.cargo.food += a.cargo.food;
@@ -197,23 +194,16 @@ export function unsquad(p: Player, ids: number[]): GameMessage | null {
     const u = G.byId.get(id);
     if (!u || u.kind !== 'u' || u.dead || u.owner !== p.id || (u.n || 1) < 2)
       continue;
-    const per = u.hp / u.n;
-    for (let i = 1; i < u.n; i++) {
-      const a = i * 2.4;
-      const m = addUnit(
-        u.type,
-        u.owner,
-        u.x + detCos(a) * 0.6,
-        u.y + detSin(a) * 0.6,
-      );
-      m.hp = Math.min(per, m.maxhp);
+    // every soldier past the first becomes a lone unit where he stands, with his own health
+    for (const s of splitSoldiers(u)) {
+      const m = addUnit(u.type, u.owner, s.x, s.y);
+      m.mhp = u.mhp;
+      adoptSoldier(m, s);
       m.ammo = u.ammo;
       m.solo = true;
       if (u.expire) m.expire = u.expire;
     }
-    u.n = 1;
-    u.hp = Math.min(per, u.mhp);
-    u.maxhp = u.mhp;
+    syncUnit(u);
     u.solo = true;
     u.joinTo = 0;
     n++;

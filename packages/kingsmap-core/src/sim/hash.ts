@@ -58,6 +58,20 @@ export function stateHash(): string {
     num(u.slot);
     // a road task (KAN-60) keeps a unit on its spot
     num(u.task ? TASK_CODE[u.task.kind] : 0);
+    // soldier-level melee: each soldier's place, health and swing
+    if (u.sol)
+      for (const s of u.sol) {
+        num(s.k);
+        num(s.x);
+        num(s.y);
+        num(s.hp);
+        num(s.cd);
+        num(s.sw);
+        num(s.fu);
+        num(s.fk);
+        num(s.m);
+        num(s.w);
+      }
   }
   for (const bl of G.buildings) {
     num(bl.id);

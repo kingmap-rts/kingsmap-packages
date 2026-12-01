@@ -51,6 +51,17 @@ export {
   REPAIR_SELF,
 } from './sim/config/buildings';
 
+// ---- soldier-level melee ----
+export {
+  SOLDIER_R,
+  REACH,
+  STAND,
+  WIND,
+  KNOCK,
+  FORM,
+} from './sim/config/soldiers';
+export { slotsOf } from './sim/systems/soldiers';
+
 // ---- economy ----
 export {
   RESOURCES,

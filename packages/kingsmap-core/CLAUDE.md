@@ -37,6 +37,8 @@ the PR, and bump the **minor** version.
 
 ## Layout
 
+- `docs/combat.md` — how combat works end to end (squads, soldier-level melee, damage, what the
+  front end draws). Keep it in step when combat changes.
 - `sim/config/*` — pure data, typed (`UnitSpec`, `PathSpec`, …). Balance changes go here.
 - `sim/systems/*` — one mechanic per file; functions work on the active match (`G` from
   `sim/state.ts`). New per-tick work is called from `sim/update.ts`.

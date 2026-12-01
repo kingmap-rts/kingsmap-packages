@@ -64,17 +64,23 @@ function battle(
       mode: 'amove',
     });
   const hits = new Map<number, number>();
+  // (soldier-level melee: a squad strikes when one of its soldiers starts a swing)
+  const swung = new Map<string, number>();
   for (let i = 0; i < 300; i++) {
-    const cd = mine.map(u => u.cd);
     for (const u of [...mine, ...them]) {
       u.supplied = true;
       u.ammo = 99;
       u.hp = u.maxhp;
     }
     game.step();
-    mine.forEach((u, k) => {
-      if (u.cd > cd[k] + 0.05) hits.set(u.id, (hits.get(u.id) ?? 0) + 1);
-    });
+    for (const u of mine)
+      for (const s of u.sol ?? []) {
+        const key = u.id + ':' + s.k;
+        if (s.sw >= 0 && swung.get(key) !== s.sw) {
+          swung.set(key, s.sw);
+          hits.set(u.id, (hits.get(u.id) ?? 0) + 1);
+        }
+      }
   }
   return { hits: mine.map(u => hits.get(u.id) ?? 0), mine, them };
 }
@@ -91,7 +97,9 @@ describe('combat', () => {
     // on each, but the flank toward its neighbour is the neighbour's place
     const { hits, mine, them } = battle(10, 2, 'amove');
     // (since KAN-144 the ones left over walk round the foe to its rear, so all of them strike)
-    expect(hits.filter(h => h > 10).length).toBe(10);
+    // (soldier-level melee: two foes of five have only so many soldiers to cross blades with: nine
+    // of the ten squads keep striking, the tenth waits for room)
+    expect(hits.filter(h => h > 10).length).toBeGreaterThanOrEqual(9);
     let sides = 0;
     for (const t of them) {
       const on = mine.filter(u => u.tgt === t.id && u.slot >= 0);

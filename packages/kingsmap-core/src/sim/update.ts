@@ -63,7 +63,8 @@ import { findPath } from './systems/pathfinding';
 import { fireRainTick } from './systems/paths';
 import { repairTick } from './systems/repair';
 import { arsonTick } from './systems/sabotage';
-import { joinTick, memberLoss, squadTick } from './systems/squads';
+import { joinTick, squadTick } from './systems/squads';
+import { crossing, stepSoldiers, woundUnit } from './systems/soldiers';
 import { dominationTick } from './systems/victory';
 import { detAtan2, dist, vecLen } from './util/geometry';
 import { goodsTotal } from './util/resources';
@@ -430,8 +431,7 @@ export function update(dt: number) {
       const rr = S.range + (t.kind === 'b' ? 0.45 : 0);
       const ready = u.cd <= 0 && (!S.deploy || u.deployT >= deployTime(u));
       // (a unit on a road task, KAN-60, strikes from its spot and never steps after a foe)
-      if (t.kind === 'u' && melee(u) && !u.task)
-        meleeStep(u, t, d, SPD, dt, ready);
+      if (t.kind === 'u' && melee(u) && !u.task) meleeStep(u, t, d, SPD, dt);
       else if (d <= rr) {
         if (!u.mv) hold(u, dt);
         if (ready) fire(u, t);
@@ -484,9 +484,8 @@ export function update(dt: number) {
     u.mv = 0;
     // bandits live off the land: no losses without supply (they still neither heal nor refill arrows)
     if (!u.supplied) {
-      if (u.type !== 'raid') u.hp -= 1.4 * (u.n || 1) * dt;
-      if (u.n > 1) memberLoss(u, -1);
-      if (u.hp <= 0) {
+      if (u.type !== 'raid') woundUnit(u, 1.4 * (u.n || 1) * dt, -1);
+      if (u.hp <= 1e-9) {
         kill(u);
         continue;
       }
@@ -522,6 +521,7 @@ export function update(dt: number) {
     }
   }
   separate(started);
+  stepSoldiers(dt);
   keepOnBridges();
   for (const s of G.shots) s.t -= dt;
   G.shots = G.shots.filter(s => s.t > 0);
@@ -559,9 +559,6 @@ const GIVE_UP = 2.5;
 /** a melee unit this close to its foe (beyond shoulder to shoulder) stands and fights, tiles */
 const CLOSE = 0.25;
 
-/** a blow takes this long: the striker stands meanwhile, seconds */
-const SWING = 0.3;
-
 /** a unit fighting this far off its side of the foe stands on none of them, tiles */
 const OFF_SIDE = 0.75;
 
@@ -573,14 +570,7 @@ const WAIT = 1;
  * shoulder to shoulder and strike; follow it when it steps away, striking on the run (more slowly);
  * give the chase up when it leads nowhere and nobody ordered it.
  */
-function meleeStep(
-  u: Unit,
-  t: Unit,
-  d: number,
-  spd: number,
-  dt: number,
-  ready: boolean,
-) {
+function meleeStep(u: Unit, t: Unit, d: number, spd: number, dt: number) {
   const S = UNITS[u.type];
   if (!u.ftgt && d >= chaseReach(u, t)) {
     dropTarget(u);
@@ -589,8 +579,9 @@ function meleeStep(
   const x0 = u.x;
   const y0 = u.y;
   const close = d <= touch(u, t) + CLOSE;
-  // just after a blow the arm is still swinging: the unit stands (so a foe that walks off gains on it)
-  const swinging = u.cd > S.cd * 0.9 - SWING;
+  // its soldiers cross blades on their own (systems/soldiers.ts); after a foe that walks off, the
+  // squad stands while one of them swings, so the foe gains on it
+  const swinging = crossing(u) && !!t.path && t.path.length > 0 && !fighter(t);
   if (swinging) {
     // stays where it is
   } else if (u.ftgt && d > 3) {
@@ -638,9 +629,7 @@ function meleeStep(
   if (nd <= S.range) {
     if (nd > 1e-3) turn(u, (t.x - u.x) / nd, (t.y - u.y) / nd);
     u.ang = detAtan2(t.y - u.y, t.x - u.x);
-    if (ready) {
-      fire(u, t);
-    }
+    // (its soldiers cross blades on their own: systems/soldiers.ts)
   }
   // running after a foe that walks away and keeps out of reach (one waiting for a side to free, or
   // squeezing past bodies to a foe that stands, is not chasing)

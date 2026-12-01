@@ -146,8 +146,9 @@ describe('melee', () => {
     for (const u of [...ours, ...theirs]) {
       expect(u.tgt).toBeGreaterThan(0);
       const t = game.world.byId.get(u.tgt) as Unit;
+      // (within its reach: its soldiers cross blades with the foe's, core 0.32)
       if (u.slot < 0)
-        expect(Math.hypot(t.x - u.x, t.y - u.y)).toBeLessThan(1.3);
+        expect(Math.hypot(t.x - u.x, t.y - u.y)).toBeLessThan(1.6);
     }
     expect(
       [...ours, ...theirs].filter(u => u.slot === 0).length,
@@ -184,8 +185,9 @@ describe('melee', () => {
     game.apply(1, { t: 'attack', ids: [b.id], target: a.id });
     for (let i = 0; i < 300 && !b.dead; i++) step(game);
     expect(b.dead).toBe(true);
-    // the winner pays for it: at least one of its five falls
-    expect(a.n).toBeLessThan(5);
+    // the winner pays for it: at least a soldier's worth of wounds (soldier-level melee spreads
+    // them over the soldiers the foes faced, so it may keep all five, hurt)
+    expect(a.hp).toBeLessThan(a.maxhp - a.mhp * 0.8);
   });
 
   it('two squads of five fight it out in about ten seconds, not half a minute', () => {
