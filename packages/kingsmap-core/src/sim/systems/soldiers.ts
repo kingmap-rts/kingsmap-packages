@@ -37,7 +37,7 @@ import { HEAVY_UNITS, UNITS } from '../config/units';
 import { G } from '../state';
 import { dist, vecLen } from '../util/geometry';
 import { rand } from '../util/rng';
-import { dry, walkable } from '../world/terrain';
+import { dry, openLine, walkable } from '../world/terrain';
 import { unitsNear } from '../world/unitGrid';
 import { blowBonus, kill, melee, MELEE_PACE } from './combat';
 import { hostile } from './diplomacy';
@@ -398,18 +398,6 @@ function stepTo(
   return false;
 }
 
-/** can a soldier walk straight from (x0, y0) to (x1, y1): every tile on the way one troops stand on */
-function clearWay(x0: number, y0: number, x1: number, y1: number) {
-  const d = dist(x0, y0, x1, y1);
-  const n = Math.ceil(d / 0.3);
-  for (let i = 1; i <= n; i++) {
-    const k = i / n;
-    if (!walkable((x0 + (x1 - x0) * k) | 0, (y0 + (y1 - y0) * k) | 0))
-      return false;
-  }
-  return true;
-}
-
 /** pushes s by (dx, dy) if he stays on ground troops can stand on */
 function shove(s: Soldier, dx: number, dy: number) {
   const nx = s.x + dx;
@@ -429,6 +417,8 @@ function engagedFoe(u: Unit): Unit | null {
   const t = G.byId.get(u.tgt);
   if (!t || t.dead || t.kind !== 'u' || !hostile(u.owner, t.owner)) return null;
   if (dist(u.x, u.y, t.x, t.y) > UNITS[u.type].range + ENGAGE) return null;
+  // (no blades cross the water: a foe across a river is not in the fight)
+  if (!openLine(u.x, u.y, t.x, t.y)) return null;
   return t;
 }
 
@@ -514,6 +504,7 @@ export function stepSoldiers(dt: number) {
       if (e === t || e.dead || e.kind !== 'u' || !hostile(u.owner, e.owner))
         continue;
       if (dist(u.x, u.y, e.x, e.y) > UNITS[u.type].range + ENGAGE) continue;
+      if (!openLine(u.x, u.y, e.x, e.y)) continue;
       soldiersOf(e);
       list.push(e);
     }
@@ -603,7 +594,7 @@ export function stepSoldiers(dt: number) {
             for (const f of e.sol!) {
               if (f.hp <= 0) continue;
               const df = dist(s.x, s.y, f.x, f.y);
-              if (df < d) {
+              if (df < d && openLine(s.x, s.y, f.x, f.y)) {
                 d = df;
                 foe = f;
                 fu = e;
@@ -612,8 +603,12 @@ export function stepSoldiers(dt: number) {
         s.fu = fu.id;
         s.fk = foe.k;
       }
-      if (d <= REACH + SOLDIER_R - 0.02 && s.cd <= 0) {
-        // in reach: the swing starts
+      if (
+        d <= REACH + SOLDIER_R - 0.02 &&
+        s.cd <= 0 &&
+        openLine(s.x, s.y, foe.x, foe.y)
+      ) {
+        // in reach (and not across the water): the swing starts
         s.sw = G.t;
         s.m = blowBonus(u, fu);
         s.cd = UNITS[u.type].cd * (0.9 + rand() * 0.2);
@@ -640,9 +635,9 @@ export function stepSoldiers(dt: number) {
     let gy = goals[i * 4 + 1];
     // walled off from where he is going (his squad went round a mountain or along the shore): he
     // makes for his squad's centre, the way it came; walled off from that too, he is put there
-    if (!clearWay(s.x, s.y, gx, gy)) {
+    if (!openLine(s.x, s.y, gx, gy)) {
       const u = moverUnits[i];
-      if (!clearWay(s.x, s.y, u.x, u.y)) {
+      if (!openLine(s.x, s.y, u.x, u.y)) {
         s.x = u.x;
         s.y = u.y;
         continue;

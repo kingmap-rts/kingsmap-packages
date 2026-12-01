@@ -1,6 +1,6 @@
 /** One simulation tick: every system in a fixed order. */
 import { Color } from '@kingmap-rts/kingsmap-types';
-import type { Building, Unit } from './world/types';
+import type { Building, Entity, Unit } from './world/types';
 import { botTick } from './ai/bot';
 import { canAfford, train } from './commands/build';
 import {
@@ -46,6 +46,7 @@ import {
   steerPast,
   takeSide,
   touch,
+  bladeLine,
 } from './systems/combat';
 import { diploTick, hostile } from './systems/diplomacy';
 import { banditLoot, sendCaravan, wagonTick } from './systems/logistics';
@@ -71,7 +72,7 @@ import { goodsTotal } from './util/resources';
 import { rand } from './util/rng';
 import { centerX, centerY, isDepot } from './world/entities';
 import { msg, notify, snapshot } from './world/events';
-import { walkable } from './world/terrain';
+import { openLine, walkable } from './world/terrain';
 import {
   dropUnitGrid,
   fileUnits,
@@ -431,24 +432,23 @@ export function update(dt: number) {
       const rr = S.range + (t.kind === 'b' ? 0.45 : 0);
       const ready = u.cd <= 0 && (!S.deploy || u.deployT >= deployTime(u));
       // (a unit on a road task, KAN-60, strikes from its spot and never steps after a foe)
+      // (a melee unit strikes a building or a caravan only with no water between: else it walks
+      // round by the bridge, like after a unit)
+      const across = melee(u) && !bladeLine(u, t);
       if (t.kind === 'u' && melee(u) && !u.task) meleeStep(u, t, d, SPD, dt);
-      else if (d <= rr) {
+      else if (d <= rr && !across) {
         if (!u.mv) hold(u, dt);
         if (ready) fire(u, t);
         u.ang = detAtan2(ty - u.y, tx - u.x);
         if (d > 1e-3) turn(u, (tx - u.x) / d, (ty - u.y) / d);
       } else if (u.ftgt) {
-        if (d > 3) {
-          u.repath -= dt;
-          if (!u.path || !u.path.length || u.repath <= 0) {
-            u.repath = 1.5;
-            u.path = findPath(u.x | 0, u.y | 0, tx | 0, ty | 0);
-          }
-          followPath(u, SPD, dt);
+        if (d > 3 || across) {
+          if (pathAfter(u, t, tx, ty, dt)) followPath(u, SPD, dt);
         } else moveToward(u, tx, ty, SPD, dt);
         chasing.add(u.id);
       } else if (d < chaseReach(u, t) && u.type !== 'siege' && !u.task) {
-        moveToward(u, tx, ty, SPD, dt);
+        if (!across) moveToward(u, tx, ty, SPD, dt);
+        else if (pathAfter(u, t, tx, ty, dt)) followPath(u, SPD, dt);
         chasing.add(u.id);
       } else {
         u.tgt = 0;
@@ -578,19 +578,17 @@ function meleeStep(u: Unit, t: Unit, d: number, spd: number, dt: number) {
   }
   const x0 = u.x;
   const y0 = u.y;
-  const close = d <= touch(u, t) + CLOSE;
+  // water (or a mountain) between them: no blade reaches over it, the way to the foe goes round
+  const across = !bladeLine(u, t);
+  const close = !across && d <= touch(u, t) + CLOSE;
   // its soldiers cross blades on their own (systems/soldiers.ts); after a foe that walks off, the
   // squad stands while one of them swings, so the foe gains on it
   const swinging = crossing(u) && !!t.path && t.path.length > 0 && !fighter(t);
   if (swinging) {
     // stays where it is
-  } else if (u.ftgt && d > 3) {
-    // far off: walk round whatever stands in the way
-    u.repath -= dt;
-    if (!u.path || !u.path.length || u.repath <= 0) {
-      u.repath = 1.5;
-      u.path = findPath(u.x | 0, u.y | 0, t.x | 0, t.y | 0);
-    }
+  } else if ((u.ftgt && d > 3) || across) {
+    // far off, or across the water: walk round whatever stands in the way (over a bridge)
+    if (!pathAfter(u, t, t.x, t.y, dt)) return;
     followPath(u, spd, dt);
   } else if (!close) {
     const k = takeSide(u, t);
@@ -624,7 +622,8 @@ function meleeStep(u: Unit, t: Unit, d: number, spd: number, dt: number) {
     chasing.add(u.id);
     u.chg += run;
   }
-  const nd = dist(u.x, u.y, t.x, t.y);
+  // (in reach only with no water between: across a river it is still on its way)
+  const nd = bladeLine(u, t) ? dist(u.x, u.y, t.x, t.y) : Infinity;
   if (nd <= S.range && run === 0) hold(u, dt);
   if (nd <= S.range) {
     if (nd > 1e-3) turn(u, (t.x - u.x) / nd, (t.y - u.y) / nd);
@@ -675,6 +674,33 @@ function strikerOf(u: Unit, not: number): Unit | null {
     }
   }
   return best;
+}
+
+/** a way that ends this far from its foe's tile does not reach it (the foe stands across the water) */
+const SHORT = 1.5;
+
+/**
+ * u's path after its foe t at (tx, ty), found again now and then as the foe moves. A foe the path
+ * no longer reaches (a bridge fell, it crossed where u cannot follow) is given up: false, and u
+ * neither presses into the water after it nor keeps the order.
+ */
+function pathAfter(u: Unit, t: Entity, tx: number, ty: number, dt: number) {
+  u.repath -= dt;
+  if (!u.path || !u.path.length || u.repath <= 0) {
+    u.repath = 1.5;
+    u.path = findPath(u.x | 0, u.y | 0, tx | 0, ty | 0);
+    const end = u.path && u.path.length ? u.path[u.path.length - 1] : null;
+    const gone = end
+      ? dist(end[0] + 0.5, end[1] + 0.5, tx, ty) > SHORT
+      : !openLine(u.x, u.y, tx, ty);
+    if (gone) {
+      u.path = null;
+      if (u.ftgt === t.id) u.ftgt = 0;
+      dropTarget(u);
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

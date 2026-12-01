@@ -25,3 +25,18 @@ export const walkable = (x: number, y: number) =>
 /** a unit's pace on the tile k, a share of its speed: faster on a road, slower in a forest */
 export const paceAt = (k: number) =>
   roadMap[k] === 1 ? ROAD_PACE : terrainMap[k] === FOREST ? 0.75 : 1;
+
+/**
+ * can troops walk straight from (x0, y0) to (x1, y1): every tile on the way one they stand on (no
+ * water without a bridge, no mountain between). Blades never reach across such a gap.
+ */
+export function openLine(x0: number, y0: number, x1: number, y1: number) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const n = Math.ceil(Math.sqrt(dx * dx + dy * dy) / 0.3);
+  for (let i = 1; i <= n; i++) {
+    const k = i / n;
+    if (!walkable((x0 + dx * k) | 0, (y0 + dy * k) | 0)) return false;
+  }
+  return true;
+}

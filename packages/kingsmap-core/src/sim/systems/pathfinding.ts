@@ -335,3 +335,67 @@ export function findPath(
   out.reverse();
   return out;
 }
+
+/**
+ * Is there a walk from tile (sx, sy) to tile (tx, ty) no longer than `cap` tiles (over the land and
+ * the standing bridges)? A* that drops every step whose cheapest finish lies past the cap, so a
+ * river with no bridge near costs only the few tiles round the start. Step costs are plain lengths
+ * (a road or a forest does not change how far it is).
+ */
+export function walkWithin(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  cap: number,
+): boolean {
+  const s = nearestPass(sx, sy);
+  const t = nearestPass(tx, ty);
+  if (!s || !t) return false;
+  [sx, sy] = s;
+  [tx, ty] = t;
+  const si = tileIndex(sx, sy);
+  const ti = tileIndex(tx, ty);
+  if (si === ti) return true;
+  searchNo++;
+  heapKeys.length = 0;
+  heapVals.length = 0;
+  gScore[si] = 0;
+  seenIn[si] = searchNo;
+  heapPush(si, 0);
+  let found = false;
+  while (heapKeys.length) {
+    const cur = heapPop();
+    if (cur === ti) {
+      found = true;
+      break;
+    }
+    if (closedIn[cur] === searchNo) continue;
+    closedIn[cur] = searchNo;
+    searchStats.expanded++;
+    const cx = cur % MAP_W;
+    const cy = (cur / MAP_W) | 0;
+    for (const [dx, dy, c] of NEIGHBOURS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (!walkable(nx, ny)) continue;
+      if (dx && dy && (!walkable(cx + dx, cy) || !walkable(cx, cy + dy)))
+        continue;
+      const ni = tileIndex(nx, ny);
+      if (closedIn[ni] === searchNo) continue;
+      const ng = gScore[cur] + c;
+      const ax = Math.abs(nx - tx);
+      const ay = Math.abs(ny - ty);
+      const f = ng + Math.max(ax, ay) + 0.414 * Math.min(ax, ay);
+      if (f > cap) continue;
+      if (seenIn[ni] !== searchNo || ng < gScore[ni]) {
+        seenIn[ni] = searchNo;
+        gScore[ni] = ng;
+        heapPush(ni, f);
+      }
+    }
+  }
+  heapKeys.length = 0;
+  heapVals.length = 0;
+  return found;
+}

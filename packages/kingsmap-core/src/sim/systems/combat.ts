@@ -6,11 +6,11 @@ import { COLORS, MAP_W, SEATS } from '../config/map';
 import { UNITS } from '../config/units';
 import { G } from '../state';
 import { hostile } from './diplomacy';
-import { findPath } from './pathfinding';
+import { findPath, walkWithin } from './pathfinding';
 import { takeable } from './capture';
 import { taskLive } from './sabotage';
 import { dist, segmentDist, tileIndex, vecLen } from '../util/geometry';
-import { walkable } from '../world/terrain';
+import { openLine, walkable } from '../world/terrain';
 import { rand } from '../util/rng';
 import { lootCarried, centerX, centerY } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
@@ -105,6 +105,38 @@ export const bodyR = (u: Unit) => (u.n > 1 ? 0.5 : 0.275);
 
 /** a melee unit: fights hand to hand (squads of it take sides around a foe) */
 export const melee = (u: Unit) => UNITS[u.type].range <= 2;
+
+/**
+ * The way to a foe a melee unit goes for may be this many times the straight way plus this many
+ * tiles: a foe it picks by itself (one across a river with a bridge close by)…
+ */
+const LOOK_DETOUR = 1.5;
+const LOOK_SLACK = 4;
+/** …and a foe it is ordered at (a bridge farther up the river is still worth the walk) */
+const ORDER_DETOUR = 2.5;
+const ORDER_SLACK = 30;
+
+/**
+ * Can melee unit u get at t over the land and the bridges, within a sensible detour? A foe across a
+ * river with no bridge near (or on another island) cannot be fought hand to hand: u neither picks it
+ * nor takes an order against it, instead of pressing into the water in front of it. Units that shoot
+ * always can.
+ */
+export function wayTo(u: Unit, t: Entity, ordered: boolean): boolean {
+  if (!melee(u)) return true;
+  const tx = centerX(t);
+  const ty = centerY(t);
+  if (openLine(u.x, u.y, tx, ty)) return true;
+  const d = dist(u.x, u.y, tx, ty);
+  const cap = ordered
+    ? d * ORDER_DETOUR + ORDER_SLACK
+    : d * LOOK_DETOUR + LOOK_SLACK;
+  return walkWithin(u.x | 0, u.y | 0, tx | 0, ty | 0, cap);
+}
+
+/** a melee unit u reaches t from where it stands only with no water or mountain between them */
+export const bladeLine = (u: Unit, t: Entity) =>
+  !melee(u) || openLine(u.x, u.y, centerX(t), centerY(t));
 
 /**
  * The four sides of a foe a melee unit fights from: front, left flank, right flank, rear. They are
@@ -460,6 +492,7 @@ export function partingBlows(u: Unit) {
     if (e.dead || e.tgt !== u.id || !melee(e) || !UNITS[e.type].dmg) continue;
     if (!hostile(e.owner, u.owner)) continue;
     if (dist(e.x, e.y, u.x, u.y) > UNITS[e.type].range) continue;
+    if (!bladeLine(e, u)) continue;
     fire(e, u, PARTING);
     if (u.dead) return;
   }
@@ -511,7 +544,7 @@ export function acquireTarget(u: Unit) {
           if (o.dead || o === f || !hostile(u.owner, o.owner)) continue;
           if (Math.abs(o.x - f.x) > bd || Math.abs(o.y - f.y) > bd) continue;
           const e = dist(o.x, o.y, f.x, f.y);
-          if (e < bd && !surrounded(u, o)) {
+          if (e < bd && !surrounded(u, o) && wayTo(u, o, false)) {
             bd = e;
             t = o;
           }
@@ -536,7 +569,8 @@ export function acquireTarget(u: Unit) {
       !t.dead &&
       t.kind === 'u' &&
       hostile(u.owner, t.owner) &&
-      dist(t.x, t.y, u.x, u.y) < chaseReach(u, t)
+      dist(t.x, t.y, u.x, u.y) < chaseReach(u, t) &&
+      wayTo(u, t, false)
     ) {
       if (u.slot >= 0 || !surrounded(u, t)) return;
       waiting = true;
@@ -578,7 +612,7 @@ export function acquireTarget(u: Unit) {
     if (o.dead || !hostile(u.owner, o.owner)) continue;
     if (answers && o.tgt === u.id) {
       const e = dist(o.x, o.y, u.x, u.y);
-      if (e < sd) {
+      if (e < sd && wayTo(u, o, false)) {
         sd = e;
         striker = o;
       }
@@ -594,7 +628,8 @@ export function acquireTarget(u: Unit) {
       e +
       CROWD * crowd +
       (crowd > 0 && melee(u) && surrounded(u, o) ? SURROUNDED : 0);
-    if (sc < bs) {
+    // (a foe it cannot get at, across the water, is no foe of its)
+    if (sc < bs && wayTo(u, o, false)) {
       bs = sc;
       best = o;
     }
@@ -607,7 +642,7 @@ export function acquireTarget(u: Unit) {
     for (const c of G.convoys) {
       if (c.dead || !hostile(u.owner, c.owner)) continue;
       const e = dist(c.x, c.y, u.x, u.y);
-      if (e < bd) {
+      if (e < bd && wayTo(u, c, false)) {
         bd = e;
         best = c;
       }
@@ -633,7 +668,7 @@ function foeInReach(u: Unit): Entity | null {
     if (o.dead || !hostile(u.owner, o.owner)) continue;
     if (Math.abs(o.x - u.x) > bd || Math.abs(o.y - u.y) > bd) continue;
     const e = dist(o.x, o.y, u.x, u.y);
-    if (e <= bd) {
+    if (e <= bd && bladeLine(u, o)) {
       bd = e;
       best = o;
     }
@@ -642,7 +677,7 @@ function foeInReach(u: Unit): Entity | null {
   for (const c of G.convoys) {
     if (c.dead || !hostile(u.owner, c.owner)) continue;
     const e = dist(c.x, c.y, u.x, u.y);
-    if (e <= bd) {
+    if (e <= bd && bladeLine(u, c)) {
       bd = e;
       best = c;
     }

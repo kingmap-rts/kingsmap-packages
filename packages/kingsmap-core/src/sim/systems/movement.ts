@@ -5,7 +5,7 @@ import { ROAD_PACE } from '../config/network';
 import { UNITS } from '../config/units';
 import { G, bridgeMap, matchState, roadMap, terrainMap } from '../state';
 import { laneExit, onLane, overWater, stepsAshore } from './bridges';
-import { bodiesNear, bodyR, partingBlows } from './combat';
+import { bodiesNear, bodyR, partingBlows, wayTo } from './combat';
 import {
   fieldAt,
   findPath,
@@ -801,6 +801,9 @@ export function orderCapture(units: Unit[], b: Building) {
 
 export function orderAttack(units: Unit[], ent: Entity) {
   for (const u of units) {
+    // a foe it has no way to (across the water with no bridge within a sensible detour): the order
+    // is not taken, the unit goes on with what it did
+    if (!wayTo(u, ent, true)) continue;
     u.slot = -1;
     u.chT = 0;
     u.gsp = 1;

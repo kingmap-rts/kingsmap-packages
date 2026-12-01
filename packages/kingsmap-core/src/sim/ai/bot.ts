@@ -28,6 +28,7 @@ import { PATHS } from '../config/paths';
 import { UNITS } from '../config/units';
 import { unitCost, unitUnlocked } from '../modifiers';
 import { G, depositMap, sites, terrainMap } from '../state';
+import { wayTo } from '../systems/combat';
 import { hostile } from '../systems/diplomacy';
 import { newPostRoads } from '../systems/network';
 import { orderAttack, orderMove } from '../systems/movement';
@@ -71,7 +72,9 @@ function assault(p: Player, army: Unit[]) {
       // the group's objective and a castle count as nearer: the back ranks of a group join the
       // attack on them instead of standing behind the front
       if (b === goal || b.type === 'hq') e *= ASSAULT_R / OBJECTIVE_R;
-      if (e < bd) {
+      // (a post across the water with no bridge near is not stormed: the troops would only press
+      // into the river in front of it)
+      if (e < bd && wayTo(u, b, false)) {
         bd = e;
         tb = b;
       }
@@ -479,7 +482,7 @@ export function botTick(p: Player) {
       for (const c of G.convoys) {
         if (c.dead || !hostile(p.id, c.owner)) continue;
         const d = dist(c.x, c.y, u.x, u.y);
-        if (d < bd) {
+        if (d < bd && wayTo(u, c, true)) {
           bd = d;
           bc = c;
         }
