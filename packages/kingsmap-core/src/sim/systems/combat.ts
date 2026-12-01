@@ -158,9 +158,10 @@ export function sideSpot(u: Unit, t: Unit, k: number): [number, number] {
 
 /**
  * The side of foe t unit u takes: the one it already holds, else the free side nearest to it (one
- * on water or a mountain does not count), -1 when every side is taken by its mates.
+ * on water or a mountain does not count; one beyond the foe counts ROUND farther, KAN-144), only
+ * a side closer than `within`; -1 when there is none.
  */
-export function takeSide(u: Unit, t: Unit): number {
+export function takeSide(u: Unit, t: Unit, within = Infinity): number {
   const key = t.id * SEATS + u.owner;
   let held = sides.get(key);
   if (!held) {
@@ -175,9 +176,12 @@ export function takeSide(u: Unit, t: Unit): number {
   let best = -1;
   let bd = 1e9;
   for (let k = 0; k < SIDES; k++) {
-    if (held[k] || !open(u, t, k)) continue;
+    if (held[k] || !open(u, t, k, true)) continue;
     const [x, y] = sideSpot(u, t, k);
-    const d = dist(u.x, u.y, x, y);
+    let d = dist(u.x, u.y, x, y);
+    if (d >= within) continue;
+    // a side beyond the foe is walked to round it (KAN-144): it counts that much farther
+    if (behind(u, t, x, y)) d += ROUND;
     if (d < bd) {
       bd = d;
       best = k;
@@ -185,6 +189,13 @@ export function takeSide(u: Unit, t: Unit): number {
   }
   if (best >= 0) held[best] = u.id;
   return best;
+}
+
+/** u gives up the side of foe t it holds (it fights from elsewhere): the next one may take it */
+export function leaveSide(u: Unit, t: Unit) {
+  const held = sides.get(t.id * SEATS + u.owner);
+  if (held && u.slot >= 0 && held[u.slot] === u.id) held[u.slot] = 0;
+  u.slot = -1;
 }
 
 export function countTargets() {
@@ -211,11 +222,15 @@ export function countTargets() {
   }
 }
 
+/** how much farther a side of the foe looks when u has to walk round the foe to reach it, tiles */
+const ROUND = 1.5;
+
 /**
  * Side k of foe t is open to u: on walkable ground, nobody else's body stands there (in a line of
- * squads the flanks are their neighbours' places), and u can get there without going through t.
+ * squads the flanks are their neighbours' places), and u can get there without going through t, or
+ * (`round`) by walking round t (KAN-144).
  */
-function open(u: Unit, t: Unit, k: number) {
+function open(u: Unit, t: Unit, k: number, round = false) {
   const [x, y] = sideSpot(u, t, k);
   if (!walkable(x | 0, y | 0)) return false;
   for (const i of bodiesNear(x, y)) {
@@ -223,9 +238,12 @@ function open(u: Unit, t: Unit, k: number) {
     if (o === u || o === t || o.dead) continue;
     if (dist(o.x, o.y, x, y) < bodyR(o) + bodyR(u) * 0.5) return false;
   }
-  // the way there passes the foe's body: that side is behind it
-  return segmentDist(t.x, t.y, u.x, u.y, x, y) >= touch(u, t) * 0.8;
+  return round || !behind(u, t, x, y);
 }
+
+/** the way from u to (x, y) by foe t passes t's body: that spot is beyond the foe */
+const behind = (u: Unit, t: Unit, x: number, y: number) =>
+  segmentDist(t.x, t.y, u.x, u.y, x, y) < touch(u, t) * 0.8;
 
 /**
  * u stands at rest (its march over, no order to walk past foes) while its mates right next to it
@@ -283,6 +301,118 @@ function surrounded(u: Unit, t: Unit) {
     if (!id && open(u, t, k)) return false;
   }
   return true;
+}
+
+/** what the separation and the fighters' footing remember of each unit (KAN-144), as G.t */
+export interface FightMark {
+  /** it last stood in a fight: nobody shoves it, those walking by go round it */
+  held: number;
+  /** it last had a foe: the separation keeps its shoves gentle a while after */
+  fought: number;
+  /** it was first found wedged deep in a fighter, this time */
+  squeezed: number;
+}
+
+/** keyed by the unit, so two matches in one process never mix; saved with a snapshot (save.ts) */
+const marks = new WeakMap<Unit, FightMark>();
+
+/** u's marks (made on first use, all long ago) */
+export function fightMark(u: Unit): FightMark {
+  let m = marks.get(u);
+  if (!m) {
+    m = { held: -1e9, fought: -1e9, squeezed: -1e9 };
+    marks.set(u, m);
+  }
+  return m;
+}
+
+/** a unit stood in a fight this tick or the one before */
+const FRESH = 0.15;
+
+/** how long after its last foe a unit is still shoved gently, seconds */
+const AFTER_FIGHT = 3;
+
+/** u stands in a fight this tick */
+export function markFighter(u: Unit) {
+  fightMark(u).held = G.t;
+}
+
+/** u stood in a fight this tick or the one before */
+export function fighter(u: Unit) {
+  const m = marks.get(u);
+  return !!m && G.t - m.held <= FRESH;
+}
+
+/** u had a foe a moment ago */
+export function inBattle(u: Unit) {
+  const m = marks.get(u);
+  return !!m && G.t - m.fought <= AFTER_FIGHT;
+}
+
+/** the marks of the units, to save with the match (Game.snapshot) */
+export function fightMemory(units: readonly Unit[]): Map<Unit, FightMark> {
+  const out = new Map<Unit, FightMark>();
+  for (const u of units) {
+    const m = marks.get(u);
+    if (m) out.set(u, { ...m });
+  }
+  return out;
+}
+
+/** puts back what fightMemory() saved, keyed by the restored units (Game.restore) */
+export function putFightMemory(m: Map<Unit, FightMark>): void {
+  for (const [u, k] of m) marks.set(u, k);
+}
+
+/** how far ahead a unit on its way looks for a fighter standing in its way, tiles */
+const STEER_LOOK = 1.6;
+
+/** how wide a berth it gives that fighter, beyond touching it, tiles */
+const BERTH = 0.15;
+
+const steer: [number, number] = [0, 0];
+
+/**
+ * Where u, walking to (x, y), heads this tick: straight there, or past the edge of the nearest body
+ * standing in a fight in the way (one of its own side or a foe; its own foe t too, when it goes to
+ * t's flank or rear), on the side the goal lies. So nobody presses into a fighter: it walks round
+ * and finds the gap beside it (KAN-144). The array is reused: read it before the next call.
+ */
+export function steerPast(
+  u: Unit,
+  t: Unit | null,
+  x: number,
+  y: number,
+): [number, number] {
+  steer[0] = x;
+  steer[1] = y;
+  const d = dist(u.x, u.y, x, y);
+  if (d < 1e-3) return steer;
+  const dx = (x - u.x) / d;
+  const dy = (y - u.y) / d;
+  const ru = bodyR(u);
+  let block: Unit | null = null;
+  let bt = Math.min(d, STEER_LOOK);
+  for (const j of bodiesNear(u.x, u.y)) {
+    const o = G.units[j];
+    if (o === u || o.dead || (o !== t && !fighter(o))) continue;
+    // how far along the way o stands, and whether its body is in the way
+    const along = (o.x - u.x) * dx + (o.y - u.y) * dy;
+    if (along <= 0 || along >= bt) continue;
+    const rr = bodyR(o) + ru;
+    if (segmentDist(o.x, o.y, u.x, u.y, x, y) >= rr) continue;
+    // (one standing by the goal only brushes it there: the goal was found free of bodies)
+    if (dist(o.x, o.y, x, y) < rr) continue;
+    bt = along;
+    block = o;
+  }
+  if (!block) return steer;
+  const off = (block.x - u.x) * -dy + (block.y - u.y) * dx;
+  const side = off > 0 ? -1 : off < 0 ? 1 : block.id < u.id ? 1 : -1;
+  const r = bodyR(block) + ru + BERTH;
+  steer[0] = block.x - dy * side * r;
+  steer[1] = block.y + dx * side * r;
+  return steer;
 }
 
 /** units on each tile (tile index -> indices into G.units, ascending), see indexBodies */

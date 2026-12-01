@@ -34,10 +34,16 @@ import {
   countTargets,
   fire,
   hit,
+  fighter,
+  fightMark,
+  inBattle,
   indexBodies,
   kill,
+  leaveSide,
+  markFighter,
   melee,
   sideSpot,
+  steerPast,
   takeSide,
   touch,
 } from './systems/combat';
@@ -78,6 +84,55 @@ const volleyD: number[] = new Array(ARCHERS_MAX).fill(0);
 
 /** units that ran at a foe this tick (the separation lets them slip past their own troops) */
 const chasing = new Set<number>();
+
+/**
+ * units standing in a fight this tick: in reach of their foe and not stepping (KAN-144). Nobody
+ * shoves them, neither their own troops nor foes passing by: whoever walks past steps round them.
+ */
+const holding = new Set<number>();
+
+/**
+ * u stands in a fight this tick: nobody shoves it, walkers go round it. One that has just come up
+ * deep in the body of one already fighting does not count yet: the separation moves it out first
+ * (bodies of two fighters never stay one in the other).
+ */
+function hold(u: Unit, dt: number) {
+  if (!fighter(u))
+    for (const j of bodiesNear(u.x, u.y)) {
+      const o = G.units[j];
+      if (o === u || o.dead || !fighter(o)) continue;
+      if (bodyR(o) + bodyR(u) - dist(o.x, o.y, u.x, u.y) <= DEEP) continue;
+      // (wedged in so that it cannot be moved out: after a while it stands where it is, rather
+      // than being nudged to and fro)
+      const s = fightMark(u).squeezed;
+      if (G.t - s > SQUEEZE + dt * 1.5) {
+        fightMark(u).squeezed = G.t;
+        return;
+      }
+      if (G.t - s < SQUEEZE) return;
+      break;
+    }
+  holding.add(u.id);
+  markFighter(u);
+}
+
+/**
+ * the farthest a unit in a fight goes in one tick, its own steps and the separation's shoves
+ * together, tiles (a squad walks 0.135 a tick): a crowd walks apart, nobody is flung across it
+ */
+const SHOVE_MAX = 0.18;
+
+/** a unit this deep in the body of one already fighting is not standing in the fight yet, tiles */
+const DEEP = 0.25;
+
+/** how long one wedged deep in a fighter is moved out before it stands where it is, seconds */
+const SQUEEZE = 1;
+
+/** where each unit stood when the tick began (index in G.units * 2: x, y) */
+let startAt = new Float64Array(0);
+
+/** how far each unit has gone this tick, its steps and shoves (key: index in G.units) */
+const shoved = new Map<number, number>();
 
 /** separation between walking units turns by about 16 degrees (cos, sin) */
 const SIDESTEP_C = 0.96;
@@ -330,6 +385,14 @@ export function update(dt: number) {
   // units
   countTargets();
   chasing.clear();
+  holding.clear();
+  if (startAt.length < G.units.length * 2)
+    startAt = new Float64Array(G.units.length * 4);
+  for (let i = 0; i < G.units.length; i++) {
+    startAt[i * 2] = G.units[i].x;
+    startAt[i * 2 + 1] = G.units[i].y;
+  }
+  const started = G.units.length;
   for (const u of G.units) {
     if (u.dead) continue;
     const S = UNITS[u.type];
@@ -360,6 +423,7 @@ export function update(dt: number) {
       t = n && !n.dead ? n : null;
     }
     if (t) {
+      fightMark(u).fought = G.t;
       const tx = centerX(t);
       const ty = centerY(t);
       const d = dist(u.x, u.y, tx, ty);
@@ -369,6 +433,7 @@ export function update(dt: number) {
       if (t.kind === 'u' && melee(u) && !u.task)
         meleeStep(u, t, d, SPD, dt, ready);
       else if (d <= rr) {
+        if (!u.mv) hold(u, dt);
         if (ready) fire(u, t);
         u.ang = detAtan2(ty - u.y, tx - u.x);
         if (d > 1e-3) turn(u, (tx - u.x) / d, (ty - u.y) / d);
@@ -456,7 +521,7 @@ export function update(dt: number) {
       }
     }
   }
-  separate();
+  separate(started);
   keepOnBridges();
   for (const s of G.shots) s.t -= dt;
   G.shots = G.shots.filter(s => s.t > 0);
@@ -497,6 +562,9 @@ const CLOSE = 0.25;
 /** a blow takes this long: the striker stands meanwhile, seconds */
 const SWING = 0.3;
 
+/** a unit fighting this far off its side of the foe stands on none of them, tiles */
+const OFF_SIDE = 0.75;
+
 /** a unit whose foe has every side taken waits this far behind the ones fighting, tiles */
 const WAIT = 1;
 
@@ -536,26 +604,37 @@ function meleeStep(
   } else if (!close) {
     const k = takeSide(u, t);
     u.slot = k;
-    if (k >= 0) moveToward(u, ...sideSpot(u, t, k), spd, dt);
+    if (k >= 0) walkRound(u, t, ...sideSpot(u, t, k), spd, dt);
     else {
       // every side is taken: wait just behind, ready to step in
       const r = touch(u, t) + WAIT;
       if (d > r + 0.1)
-        moveToward(
+        walkRound(
           u,
+          t,
           t.x + ((u.x - t.x) / d) * r,
           t.y + ((u.y - t.y) / d) * r,
           spd,
           dt,
         );
     }
-  } else if (u.slot < 0) u.slot = takeSide(u, t);
+  } else {
+    // it fights from where it stands: it holds the side of the foe it stands on, if any, and leaves
+    // a side it stands well off free for the next one (KAN-144: no squad waits behind for a side
+    // nobody is on)
+    if (u.slot >= 0) {
+      const [sx, sy] = sideSpot(u, t, u.slot);
+      if (dist(u.x, u.y, sx, sy) > OFF_SIDE) leaveSide(u, t);
+    }
+    if (u.slot < 0) u.slot = takeSide(u, t, OFF_SIDE);
+  }
   const run = dist(x0, y0, u.x, u.y);
   if (run > 0) {
     chasing.add(u.id);
     u.chg += run;
   }
   const nd = dist(u.x, u.y, t.x, t.y);
+  if (nd <= S.range && run === 0) hold(u, dt);
   if (nd <= S.range) {
     if (nd > 1e-3) turn(u, (t.x - u.x) / nd, (t.y - u.y) / nd);
     u.ang = detAtan2(t.y - u.y, t.x - u.x);
@@ -565,7 +644,15 @@ function meleeStep(
   }
   // running after a foe that walks away and keeps out of reach (one waiting for a side to free, or
   // squeezing past bodies to a foe that stands, is not chasing)
-  if (nd > S.range && run > 0 && u.slot >= 0 && t.path && t.path.length)
+  // (a foe standing in a fight of its own is not walking away, whatever path it still has)
+  if (
+    nd > S.range &&
+    run > 0 &&
+    u.slot >= 0 &&
+    t.path &&
+    t.path.length &&
+    !fighter(t)
+  )
     u.chT += dt;
   else if (nd <= S.range) u.chT = 0;
   if (!u.ftgt && u.chT > GIVE_UP) {
@@ -573,6 +660,21 @@ function meleeStep(
     // and do not take the same chase up again at once
     u.scan = 2;
   }
+}
+
+/**
+ * u walks to (x, y) by its foe t, round the bodies standing in a fight on the way (KAN-144, see
+ * steerPast)
+ */
+function walkRound(
+  u: Unit,
+  t: Unit,
+  x: number,
+  y: number,
+  spd: number,
+  dt: number,
+) {
+  moveToward(u, ...steerPast(u, t, x, y), spd, dt);
 }
 
 function dropTarget(u: Unit) {
@@ -584,9 +686,10 @@ function dropTarget(u: Unit) {
   if (u.dest) u.path = findPath(u.x | 0, u.y | 0, u.dest[0], u.dest[1]);
 }
 
-/** how readily a unit gives way when two bump: one standing about steps aside for one on its way, and
- * one fighting holds its ground */
+/** how readily a unit gives way when two of a side bump: one standing about steps aside for one on
+ * its way, and one fighting does not give way at all (KAN-144) */
 function give(u: Unit) {
+  if (holding.has(u.id)) return 0;
   if (u.tgt && !u.mv && !(u.path && u.path.length)) return 0.3;
   if ((u.path && u.path.length) || chasing.has(u.id)) return 0.6;
   return 1;
@@ -597,9 +700,15 @@ function give(u: Unit) {
  * slips past its own troops to the foe); foes do not pass through each other, they meet. A unit's
  * neighbours come from the tiles around it, so this stays cheap with hundreds of units.
  */
-function separate() {
+function separate(started: number) {
   const us = G.units;
   indexBodies();
+  shoved.clear();
+  for (let i = 0; i < started; i++) {
+    const u = us[i];
+    if (!u.dead)
+      shoved.set(i, dist(u.x, u.y, startAt[i * 2], startAt[i * 2 + 1]));
+  }
   const near: number[] = [];
   for (let i = 0; i < us.length; i++) {
     const a = us[i];
@@ -617,8 +726,11 @@ function separate() {
       const d = vecLen(dx, dy) || 0.01;
       if (d >= rr) continue;
       const foes = hostile(a.owner, b.owner);
-      const ga = foes ? 1 : give(a);
-      const gb = foes ? 1 : give(b);
+      // (one standing in a fight gives way to nobody, foes passing by included)
+      const ga = foes ? (holding.has(a.id) ? 0 : 1) : give(a);
+      const gb = foes ? (holding.has(b.id) ? 0 : 1) : give(b);
+      // both fighting: neither gives way
+      if (!ga && !gb) continue;
       const push = (rr - d) / d / (ga + gb);
       let px = dx * push;
       let py = dy * push;
@@ -635,16 +747,32 @@ function separate() {
         py = py * SIDESTEP_C + px * SIDESTEP_S;
         px = rx;
       }
-      if (walkable((a.x - px * ga) | 0, (a.y - py * ga) | 0)) {
-        a.x -= px * ga;
-        a.y -= py * ga;
+      // in a fight (and a little after) nobody is thrown more than SHOVE_MAX in a tick, however
+      // many bump it: a crowd walks apart (troops on the march or at rest keep the full push that
+      // settles their ranks)
+      const capped = inBattle(a) || inBattle(b);
+      const m = vecLen(px, py);
+      const ka = ga && (capped ? ga * budget(i, m * ga) : ga);
+      const kb = gb && (capped ? gb * budget(j, m * gb) : gb);
+      if (ka && walkable((a.x - px * ka) | 0, (a.y - py * ka) | 0)) {
+        a.x -= px * ka;
+        a.y -= py * ka;
         unitMoved(a);
       }
-      if (walkable((b.x + px * gb) | 0, (b.y + py * gb) | 0)) {
-        b.x += px * gb;
-        b.y += py * gb;
+      if (kb && walkable((b.x + px * kb) | 0, (b.y + py * kb) | 0)) {
+        b.x += px * kb;
+        b.y += py * kb;
         unitMoved(b);
       }
     }
   }
+}
+
+/** the share (times its give) of a shove of length m that unit i still takes this tick */
+function budget(i: number, m: number) {
+  if (m <= 0) return 0;
+  const used = shoved.get(i) ?? 0;
+  const k = Math.min(m, Math.max(0, SHOVE_MAX - used));
+  shoved.set(i, used + k);
+  return k / m;
 }

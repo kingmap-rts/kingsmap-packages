@@ -203,7 +203,10 @@ describe('buildings are attacked only by order; linked posts are captured (KAN-4
     ).toBe(true);
     expect(post.hp).toBe(post.maxhp);
     expect(post.owner).toBe(1);
-    expect(mine.every(u => !u.tgt)).toBe(true);
+    // (a caravan passing by on the post's road is fair game, the post is not)
+    expect(
+      mine.every(u => !u.tgt || game.world.byId.get(u.tgt)?.kind === 'c'),
+    ).toBe(true);
     game.apply(0, { t: 'attack', ids, target: post.id });
     run(game, mine, 40, () => !!post.dead);
     expect(post.dead).toBe(true);

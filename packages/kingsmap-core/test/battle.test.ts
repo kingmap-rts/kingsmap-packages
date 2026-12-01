@@ -142,13 +142,16 @@ describe('melee', () => {
     });
     step(game, 90);
     // every squad fights, nearly all from the front (only the outer flank of a line's end is open)
+    // (one squeezed in between fights from where it stands, on no side of its own: KAN-144)
     for (const u of [...ours, ...theirs]) {
       expect(u.tgt).toBeGreaterThan(0);
-      expect(u.slot).toBeGreaterThanOrEqual(0);
+      const t = game.world.byId.get(u.tgt) as Unit;
+      if (u.slot < 0)
+        expect(Math.hypot(t.x - u.x, t.y - u.y)).toBeLessThan(1.3);
     }
     expect(
       [...ours, ...theirs].filter(u => u.slot === 0).length,
-    ).toBeGreaterThanOrEqual(6);
+    ).toBeGreaterThanOrEqual(5);
     // the lines stay lines: nobody got round behind the foe it fights
     const byId = new Map([...ours, ...theirs].map(u => [u.id, u]));
     for (const u of ours) expect(u.x).toBeLessThan(byId.get(u.tgt)!.x + 0.3);

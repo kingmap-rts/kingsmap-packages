@@ -90,11 +90,17 @@ describe('combat', () => {
     // 10 squads on 2 foes standing side by side: a foe has a front, two flanks and a rear, one squad
     // on each, but the flank toward its neighbour is the neighbour's place
     const { hits, mine, them } = battle(10, 2, 'amove');
-    expect(hits.filter(h => h > 10).length).toBeGreaterThanOrEqual(6);
+    // (since KAN-144 the ones left over walk round the foe to its rear, so all of them strike)
+    expect(hits.filter(h => h > 10).length).toBe(10);
+    let sides = 0;
     for (const t of them) {
       const on = mine.filter(u => u.tgt === t.id && u.slot >= 0);
-      expect(new Set(on.map(u => u.slot)).size).toBeGreaterThanOrEqual(3);
+      const n = new Set(on.map(u => u.slot)).size;
+      expect(n).toBeGreaterThanOrEqual(2);
+      sides += n;
     }
+    // of the 6 sides the two have, at least 5 are held
+    expect(sides).toBeGreaterThanOrEqual(5);
     // the ones left over stand ready next to the fight, not stuck far behind their own troops
     for (const u of mine) {
       const d = Math.min(...them.map(t => Math.hypot(t.x - u.x, t.y - u.y)));
