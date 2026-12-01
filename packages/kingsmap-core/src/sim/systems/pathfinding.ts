@@ -5,7 +5,7 @@
 import type { Tile } from '../world/types';
 import { MAP_H, MAP_W, TILES, Terrain } from '../config/map';
 import { ROAD_PACE } from '../config/network';
-import { roadDist, roadMap, roadSum, terrainMap } from '../state';
+import { bridgeMap, roadDist, roadMap, roadSum, terrainMap } from '../state';
 import { tileIndex } from '../util/geometry';
 import { walkable } from '../world/terrain';
 import { stepBans } from './bridges';
@@ -114,6 +114,29 @@ export const NEIGHBOURS = [
  */
 const STEP_BITS = NEIGHBOURS.map(([dx, dy]) => 1 << ((dy + 1) * 3 + dx + 1));
 
+const WATER = Terrain.Water;
+
+/** the tile k lies over the water under a standing bridge */
+const planks = (k: number) => bridgeMap[k] === 1 && terrainMap[k] === WATER;
+
+/**
+ * Does the diagonal step from the tile cur at (cx, cy) by (dx, dy), between two tiles off the
+ * bridges' water, cut the corner of a tile over it? Walked straight, it would cross a bridge's side
+ * for a moment (and be sent back along the planks to their end): a way past a bridge's end goes
+ * round that corner over the land (KAN-166).
+ */
+function cutsPlanks(
+  cur: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+) {
+  const ni = cur + dy * MAP_W + dx;
+  if (planks(cur) || planks(ni)) return false;
+  return planks(cy * MAP_W + cx + dx) || planks((cy + dy) * MAP_W + cx);
+}
+
 /** a step onto a road tile costs this share of a step over open ground */
 const ROAD_COST = 1 / ROAD_PACE;
 
@@ -217,6 +240,7 @@ export function guideField(
       if (!walkable(nx, ny)) continue;
       if (dx && dy && (!walkable(cx + dx, cy) || !walkable(cx, cy + dy)))
         continue;
+      if (dx && dy && cutsPlanks(cur, cx, cy, dx, dy)) continue;
       const ni = tileIndex(nx, ny);
       if (fieldIn[ni] === no) continue;
       const nd = d + c * enter;
@@ -313,6 +337,7 @@ export function findPath(
       if (!walkable(nx, ny)) continue;
       if (dx && dy && (!walkable(cx + dx, cy) || !walkable(cx, cy + dy)))
         continue;
+      if (dx && dy && cutsPlanks(cur, cx, cy, dx, dy)) continue;
       const ni = tileIndex(nx, ny);
       if (closedIn[ni] === searchNo) continue;
       const ng =
@@ -400,6 +425,7 @@ export function walkWithin(
       if (!walkable(nx, ny)) continue;
       if (dx && dy && (!walkable(cx + dx, cy) || !walkable(cx, cy + dy)))
         continue;
+      if (dx && dy && cutsPlanks(cur, cx, cy, dx, dy)) continue;
       const ni = tileIndex(nx, ny);
       if (closedIn[ni] === searchNo) continue;
       const ng = gScore[cur] + c;

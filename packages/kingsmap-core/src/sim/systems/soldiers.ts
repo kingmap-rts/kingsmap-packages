@@ -37,7 +37,7 @@ import { HEAVY_UNITS, UNITS } from '../config/units';
 import { G } from '../state';
 import { dist, vecLen } from '../util/geometry';
 import { rand } from '../util/rng';
-import { dry, openLine } from '../world/terrain';
+import { dry, openLine, walkable } from '../world/terrain';
 import { unitsNear } from '../world/unitGrid';
 import { blowBonus, kill, melee, MELEE_PACE } from './combat';
 import {
@@ -172,7 +172,12 @@ export function soldiersOf(u: Unit): Soldier[] {
   const n = u.n || 1;
   const spots = slotsOf(u, n);
   const per = u.hp / n;
-  u.sol = spots.map(([x, y], i) => newSoldier(i, x, y, per));
+  // (a place over the water, a squad made by the shore: he starts at its centre, KAN-166)
+  u.sol = spots.map(([x, y], i) =>
+    walkable(x | 0, y | 0)
+      ? newSoldier(i, x, y, per)
+      : newSoldier(i, u.x, u.y, per),
+  );
   return u.sol;
 }
 

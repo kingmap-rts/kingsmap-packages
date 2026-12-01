@@ -5,6 +5,7 @@ import { ROAD_PACE } from '../config/network';
 import { UNITS } from '../config/units';
 import { G, bridgeMap, matchState, roadMap, terrainMap } from '../state';
 import {
+  crossLine,
   laneEntry,
   laneExit,
   onLane,
@@ -264,6 +265,7 @@ function blocked(u: Unit, x: number, y: number) {
 }
 
 export function followPath(e: Unit, speed: number, dt: number) {
+  // eslint-disable-next-line
   const p = e.path;
   if (!p || !p.length) return true;
   // a waypoint on the way is passed as soon as the unit stands in its tile: it never has to hit
@@ -300,10 +302,23 @@ export function followPath(e: Unit, speed: number, dt: number) {
     // unit stands on another tile
     stayOnTiles(e, p);
   }
+  // walled off from the point it heads for on its last tick (a bridge's side between): tile by
+  // tile along its path until it stands on another tile (KAN-166)
+  if (
+    byTiles.get(e) === tileIndex(e.x | 0, e.y | 0) &&
+    stepByTiles(e, p, speed, dt)
+  )
+    return !p.length;
+  byTiles.delete(e);
   const [wx, wy] = p[0];
   // a group march ends at the unit's exact place in the ranks, not at its tile's centre
+  // (an end over a bridge's water, a place a bot or a fight left there, is walked to on the planks'
+  // middle line instead: held on the line, the unit would never reach it and shake, KAN-166)
   const exact =
-    p.length === 1 && !!e.end && walkable(e.end[0] | 0, e.end[1] | 0);
+    p.length === 1 &&
+    !!e.end &&
+    walkable(e.end[0] | 0, e.end[1] | 0) &&
+    !overWater(e.end[0], e.end[1]);
   let tx = exact ? e.end![0] : wx + 0.5;
   let ty = exact ? e.end![1] : wy + 0.5;
   // on a bridge (or by its end) troops walk its middle line in single file
@@ -316,6 +331,16 @@ export function followPath(e: Unit, speed: number, dt: number) {
   ) {
     p.shift();
     return true;
+  }
+  // pushed off its path (a crowd at a bridge's end): the next tile is not beside it and the
+  // straight way there crosses a bridge's side: it finds its way again (KAN-166)
+  if (
+    (Math.abs(wx - (e.x | 0)) > 1 || Math.abs(wy - (e.y | 0)) > 1) &&
+    !crossLine(e.x, e.y, tx, ty)
+  ) {
+    const [gx, gy] = p[p.length - 1];
+    e.path = findPath(e.x | 0, e.y | 0, gx, gy);
+    return !e.path || !e.path.length;
   }
   const x0 = e.x;
   const y0 = e.y;
@@ -334,12 +359,52 @@ export function followPath(e: Unit, speed: number, dt: number) {
   if (moveToward(e, tx, ty, speed, dt)) {
     p.shift();
   } else if (e.x === x0 && e.y === y0) {
+    // the straight way to the point crosses a bridge's side (the unit stands on a tile border, the
+    // point lies on the planks beyond a corner): the path's tiles never do, so tile by tile along
+    // them, from this tile's centre to the next one's, until it stands on another tile (KAN-166)
+    if (stepByTiles(e, p, speed, dt)) {
+      byTiles.set(e, tileIndex(e.x | 0, e.y | 0));
+      return !p.length;
+    }
     // pushed off the path onto a tile from which the waypoint cannot be walked to: route again
     const [gx, gy] = p[p.length - 1];
     e.path = findPath(e.x | 0, e.y | 0, gx, gy);
     return !e.path || !e.path.length;
   }
   return !p.length;
+}
+
+/**
+ * Units walking their path tile by tile for now, each with the tile it stands on (see followPath):
+ * kept by the unit object, saved with a snapshot (marchMemory)
+ */
+const byTiles = new WeakMap<Unit, number>();
+
+/** how near its tile's centre a unit walking tile by tile counts as there, tiles */
+const CENTRE = 0.05;
+
+/**
+ * One step of a unit along its path's tiles: to its own tile's centre, then on to the centre of the
+ * next tile of the path (a step A* allows, so it crosses no bridge's side). False when the next
+ * tile is not beside its own, or it could not move at all.
+ */
+function stepByTiles(e: Unit, p: Tile[], speed: number, dt: number) {
+  const ux = e.x | 0;
+  const uy = e.y | 0;
+  const [wx, wy] = p[0];
+  if (
+    (wx === ux && wy === uy) ||
+    Math.abs(wx - ux) > 1 ||
+    Math.abs(wy - uy) > 1
+  )
+    return false;
+  if (!stepOk(ux + 0.5, uy + 0.5, wx + 0.5, wy + 0.5)) return false;
+  const x0 = e.x;
+  const y0 = e.y;
+  if (dist(e.x, e.y, ux + 0.5, uy + 0.5) > CENTRE)
+    moveToward(e, ux + 0.5, uy + 0.5, speed, dt);
+  else moveToward(e, wx + 0.5, wy + 0.5, speed, dt);
+  return e.x !== x0 || e.y !== y0;
 }
 
 export const SPIRAL = (() => {
@@ -412,24 +477,30 @@ const lastGoal = new WeakMap<Unit, number>();
 export interface MarchMemory {
   goals: Map<Unit, number>;
   looks: Map<Unit, Look>;
+  /** units walking their path tile by tile, with their tile (KAN-166; absent in older saves) */
+  tiles?: Map<Unit, number>;
 }
 
 export function marchMemory(units: readonly Unit[]): MarchMemory {
   const goals = new Map<Unit, number>();
   const seen = new Map<Unit, Look>();
+  const tiles = new Map<Unit, number>();
   for (const u of units) {
     const g = lastGoal.get(u);
     if (g !== undefined) goals.set(u, g);
     const l = looks.get(u);
     if (l) seen.set(u, { ...l });
+    const t = byTiles.get(u);
+    if (t !== undefined) tiles.set(u, t);
   }
-  return { goals, looks: seen };
+  return { goals, looks: seen, tiles };
 }
 
 /** puts back what marchMemory() saved, keyed by the restored units (Game.restore) */
 export function putMarchMemory(m: MarchMemory): void {
   for (const [u, g] of m.goals) lastGoal.set(u, g);
   for (const [u, l] of m.looks) looks.set(u, l);
+  if (m.tiles) for (const [u, t] of m.tiles) byTiles.set(u, t);
 }
 
 /** two exact places closer than this share of the room between ranks count as one */

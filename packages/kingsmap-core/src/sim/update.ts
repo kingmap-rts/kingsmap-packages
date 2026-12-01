@@ -51,7 +51,7 @@ import {
 import { diploTick, hostile } from './systems/diplomacy';
 import { banditLoot, sendCaravan, wagonTick } from './systems/logistics';
 import { convoyRoute, routeLeft, stepAlong } from './systems/roadTravel';
-import { keepOnBridges, passOnBridge, stepOk } from './systems/bridges';
+import { byFile, keepOnBridges, passOnBridge, stepOk } from './systems/bridges';
 import {
   followPath,
   moveToward,
@@ -791,7 +791,10 @@ function separate(started: number) {
       // in a fight (and a little after) nobody is thrown more than SHOVE_MAX in a tick, however
       // many bump it: a crowd walks apart (troops on the march or at rest keep the full push that
       // settles their ranks)
-      const capped = inBattle(a) || inBattle(b);
+      // (and by a bridge: mates who passed through each other in its file part gently as they
+      // step off it, KAN-166)
+      const capped =
+        inBattle(a) || inBattle(b) || byFile(a.x, a.y) || byFile(b.x, b.y);
       const m = vecLen(px, py);
       const ka = ga && (capped ? ga * budget(i, m * ga) : ga);
       const kb = gb && (capped ? gb * budget(j, m * gb) : gb);

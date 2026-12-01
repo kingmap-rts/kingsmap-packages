@@ -15,7 +15,7 @@ import { findPath } from './pathfinding';
 import { dist } from '../util/geometry';
 import { addUnit } from '../world/entities';
 import { msg } from '../world/events';
-import { walkable } from '../world/terrain';
+import { crossLine } from './bridges';
 
 export const squadSize = (type: UnitType) => (HEAVY_UNITS.has(type) ? 3 : 5);
 
@@ -223,16 +223,12 @@ const MERGE = 1.3;
 /** this near its squad a soldier walks straight at it instead of along a path, tiles */
 const STRAIGHT = 3;
 
-/** nothing but walkable ground on the straight line from (x0, y0) to (x1, y1) */
-function clearLine(x0: number, y0: number, x1: number, y1: number) {
-  const k = Math.ceil(dist(x0, y0, x1, y1) / 0.2);
-  for (let i = 1; i <= k; i++) {
-    const x = x0 + ((x1 - x0) * i) / k;
-    const y = y0 + ((y1 - y0) * i) / k;
-    if (!walkable(x | 0, y | 0)) return false;
-  }
-  return true;
-}
+/**
+ * nothing but walkable ground on the straight line from (x0, y0) to (x1, y1), and no bridge's side
+ * crossed on it: the very test the walk there makes (crossLine; KAN-166: else the walk straight
+ * there is refused at the planks and found again every tick)
+ */
+const clearLine = crossLine;
 
 /**
  * Every tick: soldiers on their way to a squad merge on arrival. A soldier heads for where its squad
