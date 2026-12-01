@@ -360,9 +360,12 @@ function shove(s: Soldier, dx: number, dy: number) {
   }
 }
 
-/** the foe unit u crosses blades with this tick, if any */
+/** can u's soldiers cross blades at all (a melee squad that deals blows, not on a road task) */
+const fights = (u: Unit) => melee(u) && !u.task && !!UNITS[u.type].dmg;
+
+/** u's own foe squad when it stands close enough to cross blades, if any */
 function engagedFoe(u: Unit): Unit | null {
-  if (!melee(u) || !u.tgt || u.task || !UNITS[u.type].dmg) return null;
+  if (!u.tgt) return null;
   const t = G.byId.get(u.tgt);
   if (!t || t.dead || t.kind !== 'u' || !hostile(u.owner, t.owner)) return null;
   if (dist(u.x, u.y, t.x, t.y) > UNITS[u.type].range + ENGAGE) return null;
@@ -437,18 +440,22 @@ export function stepSoldiers(dt: number) {
     if (u.dead) continue;
     reconcile(u);
     for (const s of u.sol!) if (s.cd > 0) s.cd -= dt;
-    const t = engagedFoe(u);
-    if (!t) continue;
-    fighters.push(u);
+    if (!fights(u)) continue;
     // the foes its soldiers may cross blades with: its target first, then any foe squad close by
-    const list: Unit[] = [t];
+    // (one beside it while it heads elsewhere, or with no foe of its own: its soldiers do not stand
+    // idle next to the enemy)
+    const t = engagedFoe(u);
+    const list: Unit[] = t ? [t] : [];
     for (const i of unitsNear(u.x, u.y, 2)) {
       const e = us[i];
-      if (e === t || e.dead || !hostile(u.owner, e.owner)) continue;
+      if (e === t || e.dead || e.kind !== 'u' || !hostile(u.owner, e.owner))
+        continue;
       if (dist(u.x, u.y, e.x, e.y) > UNITS[u.type].range + ENGAGE) continue;
       soldiersOf(e);
       list.push(e);
     }
+    if (!list.length) continue;
+    fighters.push(u);
     foesOf.set(u, list);
   }
   // every live soldier this tick (blows and the crowd may move each only so far, see below)
@@ -504,7 +511,7 @@ export function stepSoldiers(dt: number) {
           const score =
             d +
             (e.id === s.fu && f.k === s.fk ? -STICK : 0) +
-            (j === 0 ? 0 : 0.3) +
+            (e.id === u.tgt ? 0 : 0.3) +
             SPREAD * (aimedAt.get(e.id * SEATS_KEY + f.k) ?? 0);
           if (score < best) {
             best = score;
@@ -524,7 +531,23 @@ export function stepSoldiers(dt: number) {
       aimedAt.set(key, (aimedAt.get(key) ?? 0) + 1);
       s.fu = fu.id;
       s.fk = foe.k;
-      const d = dist(s.x, s.y, foe.x, foe.y);
+      let d = dist(s.x, s.y, foe.x, foe.y);
+      // his foe is not in reach yet but another is: he strikes that one now
+      if (d > REACH + SOLDIER_R - 0.02 && s.cd <= 0) {
+        for (const e of list)
+          if (!e.dead)
+            for (const f of e.sol!) {
+              if (f.hp <= 0) continue;
+              const df = dist(s.x, s.y, f.x, f.y);
+              if (df < d) {
+                d = df;
+                foe = f;
+                fu = e;
+              }
+            }
+        s.fu = fu.id;
+        s.fk = foe.k;
+      }
       if (d <= REACH + SOLDIER_R - 0.02 && s.cd <= 0) {
         // in reach: the swing starts
         s.sw = G.t;

@@ -27,10 +27,11 @@ describe('back squads reach the fight (KAN-144)', () => {
     expect(s.jumpMax).toBeLessThan(0.19);
   });
 
-  it('100 v 100: nine in ten squads strike within 8 s, every squad strikes, fighters hold their ground', () => {
+  it('100 v 100: nine in ten squads strike within 10 s, every squad strikes, fighters hold their ground', () => {
     const s = measure(army100(3), 40);
-    // before: 15.4 s, one squad never reached a foe, 730 shoves, a 0.43-tile jump
-    expect(s.p90).toBeLessThan(8);
+    // before: 15.4 s, one squad never reached a foe, 730 shoves, a 0.43-tile jump (soldier-level
+    // melee, core 0.32: the front holds longer, nine in ten in about 9 s)
+    expect(s.p90).toBeLessThan(10);
     expect(s.never).toBe(0);
     expect(s.shoves).toBeLessThan(60);
     expect(s.jumpMax).toBeLessThan(0.19);

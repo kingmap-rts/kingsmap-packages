@@ -14,7 +14,7 @@ export const SOLDIER_R = 0.3;
 export const REACH = 0.5;
 
 /** a soldier in a fight steps up to his foe until their centres are this far apart */
-export const STAND = 0.7;
+export const STAND = 0.62;
 
 /** a swing comes down this long after it starts (he winds up meanwhile and stands still) */
 export const WIND = 0.3;
