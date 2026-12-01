@@ -332,7 +332,7 @@ function stepTo(
   y: number,
   step: number,
   settle = SETTLE,
-) {
+): boolean {
   const dx = x - s.x;
   const dy = y - s.y;
   const d = vecLen(dx, dy);
@@ -340,7 +340,7 @@ function stepTo(
   // way walks on until he is really there (no walk, stop, walk, stop after a slowly moving place)
   if (d < (s.w ? SETTLE : settle)) {
     s.w = 0;
-    return;
+    return true;
   }
   s.w = 1;
   const k = d <= step ? 1 : step / d;
@@ -349,7 +349,30 @@ function stepTo(
   if (walkable(nx | 0, ny | 0)) {
     s.x = nx;
     s.y = ny;
+    return true;
   }
+  // a wall (a mountain, the water) in the way: he slides along it
+  if (walkable(nx | 0, s.y | 0)) {
+    s.x = nx;
+    return true;
+  }
+  if (walkable(s.x | 0, ny | 0)) {
+    s.y = ny;
+    return true;
+  }
+  return false;
+}
+
+/** can a soldier walk straight from (x0, y0) to (x1, y1): every tile on the way one troops stand on */
+function clearWay(x0: number, y0: number, x1: number, y1: number) {
+  const d = dist(x0, y0, x1, y1);
+  const n = Math.ceil(d / 0.3);
+  for (let i = 1; i <= n; i++) {
+    const k = i / n;
+    if (!walkable((x0 + (x1 - x0) * k) | 0, (y0 + (y1 - y0) * k) | 0))
+      return false;
+  }
+  return true;
 }
 
 /** pushes s by (dx, dy) if he stays on ground troops can stand on */
@@ -408,6 +431,7 @@ const SPREAD = 0.1;
 const movers: Soldier[] = [];
 const goals: number[] = [];
 const plan = (
+  u: Unit,
   s: Soldier,
   x: number,
   y: number,
@@ -415,8 +439,10 @@ const plan = (
   settle = SETTLE,
 ) => {
   movers.push(s);
+  moverUnits.push(u);
   goals.push(x, y, step, settle);
 };
+const moverUnits: Unit[] = [];
 /** every live soldier this tick, where each stood after his own step, and who was put back by fiat */
 const starts: Soldier[] = [];
 const stepped: number[] = [];
@@ -474,6 +500,7 @@ export function stepSoldiers(dt: number) {
       if (s.sw >= 0 && G.t + 1e-9 >= s.sw + WIND) land(u, s);
   }
   movers.length = 0;
+  moverUnits.length = 0;
   goals.length = 0;
   for (const u of us) {
     if (u.dead) continue;
@@ -493,7 +520,7 @@ export function stepSoldiers(dt: number) {
       if (!list) {
         s.sw = -1;
         s.fu = 0;
-        plan(s, px, py, step);
+        plan(u, s, px, py, step);
         continue;
       }
       // winding up: he stands
@@ -526,7 +553,7 @@ export function stepSoldiers(dt: number) {
         s.fu = 0;
         // in a fight he keeps near his place, not on the hair of it: the squad sways a little as
         // it fights, its soldiers do not shuffle after every sway
-        plan(s, px, py, step, FIGHT_SLACK);
+        plan(u, s, px, py, step, FIGHT_SLACK);
         continue;
       }
       const key = fu.id * SEATS_KEY + foe.k;
@@ -569,17 +596,27 @@ export function stepSoldiers(dt: number) {
         gx = px + ((gx - px) / off) * LEASH;
         gy = py + ((gy - py) / off) * LEASH;
       }
-      plan(s, gx, gy, step, FIGHT_SETTLE);
+      plan(u, s, gx, gy, step, FIGHT_SETTLE);
     }
   }
-  for (let i = 0; i < movers.length; i++)
-    stepTo(
-      movers[i],
-      goals[i * 4],
-      goals[i * 4 + 1],
-      goals[i * 4 + 2],
-      goals[i * 4 + 3],
-    );
+  for (let i = 0; i < movers.length; i++) {
+    const s = movers[i];
+    let gx = goals[i * 4];
+    let gy = goals[i * 4 + 1];
+    // walled off from where he is going (his squad went round a mountain or along the shore): he
+    // makes for his squad's centre, the way it came; walled off from that too, he is put there
+    if (!clearWay(s.x, s.y, gx, gy)) {
+      const u = moverUnits[i];
+      if (!clearWay(s.x, s.y, u.x, u.y)) {
+        s.x = u.x;
+        s.y = u.y;
+        continue;
+      }
+      gx = u.x;
+      gy = u.y;
+    }
+    stepTo(s, gx, gy, goals[i * 4 + 2], goals[i * 4 + 3]);
+  }
   // where each stands after his own step: blows and the crowd move him at most PUSH_MAX from there
   stepped.length = 0;
   for (const s of starts) stepped.push(s.x, s.y);

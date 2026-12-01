@@ -11,6 +11,8 @@ import {
   woundUnit,
 } from '../src/sim/systems/soldiers';
 import { formSquads, unsquad } from '../src/sim/systems/squads';
+import { terrainMap } from '../src/sim/state';
+import { MAP_W } from '../src/sim/config/map';
 import type { Unit } from '../src/sim/world/types';
 
 /** an empty plain with two seats, nothing else */
@@ -172,5 +174,29 @@ describe('soldier-level melee (core 0.32)', () => {
     expect(lone).toHaveLength(4);
     expect(lone.some(u => u.hp < 60)).toBe(true);
     for (const u of lone) expect(u.sol).toHaveLength(1);
+  });
+
+  it('a soldier walled off by a mountain his squad went round rejoins it, he never stays behind', () => {
+    const game = field();
+    const G = game.world;
+    for (let y = 30; y <= 44; y++)
+      for (let x = 40; x <= 41; x++)
+        terrainMap[y * MAP_W + x] = Terrain.Mountain;
+    const u = squad(0, 37.5, 37.5);
+    game.apply(0, { t: 'move', ids: [u.id], x: 44, y: 37, mode: 'move' });
+    let worst = 0;
+    for (let i = 0; i < 200; i++) {
+      step(game);
+      const spots = slotsOf(u, u.sol!.length);
+      u.sol!.forEach((s, j) => {
+        worst = Math.max(
+          worst,
+          Math.hypot(s.x - spots[j][0], s.y - spots[j][1]),
+        );
+      });
+    }
+    // (before: one soldier stood 6 tiles behind the mountain until he was put back by fiat)
+    expect(worst).toBeLessThan(1.5);
+    void G;
   });
 });
