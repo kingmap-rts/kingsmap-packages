@@ -16,7 +16,8 @@ import { lootCarried, centerX, centerY } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
 import { gain } from '../ledger';
 import { unitsNear } from '../world/unitGrid';
-import { woundUnit } from './soldiers';
+import { blast, woundUnit } from './soldiers';
+import { SPLASH_EDGE, SPLASH_K, SPLASH_R } from '../config/soldiers';
 
 export function kill(e: Entity, silent?: boolean, by?: number) {
   if (e.dead) return;
@@ -763,5 +764,18 @@ export function fire(u: Unit, t: Entity, mult = 1) {
   }
   if (t.kind === 'b' && t.type === 'hq' && t.owner !== u.owner)
     G.players[u.owner].stats.hqDmg += dmg;
+  // a stone on troops hurts every foe soldier near where it lands (KAN-142), a wagon too
+  if (u.type === 'siege' && t.kind === 'u') {
+    G.shots.push({
+      x1: u.x,
+      y1: u.y,
+      x2: t.x,
+      y2: t.y,
+      t: 0.12,
+      c: COLORS[u.owner],
+    });
+    blast(t.x, t.y, SPLASH_R, dmg * SPLASH_K, SPLASH_EDGE, u.owner);
+    return;
+  }
   hit(t, dmg, u.owner, u.x, u.y);
 }

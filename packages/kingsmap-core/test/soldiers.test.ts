@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { createGame, type Game } from '../src/index';
 import { Terrain } from '../src/sim/config/map';
-import { REACH, SOLDIER_R, WIND } from '../src/sim/config/soldiers';
+import {
+  REACH,
+  SOLDIER_R,
+  SPLASH_EDGE,
+  SPLASH_R,
+  WIND,
+} from '../src/sim/config/soldiers';
 import { addUnit } from '../src/sim/world/entities';
 import {
+  blast,
   reconcile,
   slotsOf,
   soldiersOf,
@@ -198,5 +205,53 @@ describe('soldier-level melee (core 0.32)', () => {
     // (before: one soldier stood 6 tiles behind the mountain until he was put back by fiat)
     expect(worst).toBeLessThan(1.5);
     void G;
+  });
+
+  it('a catapult stone hurts every foe soldier near where it lands, not allies (KAN-142)', () => {
+    field();
+    const target = squad(1, 44.5, 40.5);
+    const near = squad(1, 44.5, 41.4);
+    const far = squad(1, 48.5, 40.5);
+    const mate = squad(0, 45.4, 40.5);
+    for (const u of [target, near, far, mate]) soldiersOf(u);
+    const hp = [target.hp, near.hp, far.hp, mate.hp];
+    // a stone of seat 0 landing on the target's centre
+    blast(target.x, target.y, SPLASH_R, 20, SPLASH_EDGE, 0);
+    expect(target.hp).toBeLessThan(hp[0]);
+    // its neighbour within the blast is hurt too, less; the one far off and our own are not
+    expect(near.hp).toBeLessThan(hp[1]);
+    expect(hp[1] - near.hp).toBeLessThan(hp[0] - target.hp);
+    expect(far.hp).toBe(hp[2]);
+    expect(mate.hp).toBe(hp[3]);
+    // the one right under the stone takes the whole blow, one at the edge half of it
+    const under = target.sol!.reduce((a, b) =>
+      Math.hypot(a.x - target.x, a.y - target.y) <
+      Math.hypot(b.x - target.x, b.y - target.y)
+        ? a
+        : b,
+    );
+    expect(target.mhp - under.hp).toBeGreaterThan(20 * SPLASH_EDGE);
+  });
+
+  it('a catapult on a squad blasts it (its stones no longer pick one target soldier)', () => {
+    const game = field();
+    const cat = addUnit('siege', 0, 40.5, 40.5);
+    cat.n = 3;
+    cat.hp = cat.maxhp = cat.mhp * 3;
+    const target = squad(1, 44.5, 40.5);
+    game.apply(0, { t: 'attack', ids: [cat.id], target: target.id });
+    const hp = target.hp;
+    for (let i = 0; i < 60; i++) {
+      game.world.netT = 1e9;
+      for (const u of game.world.units) u.supplied = true;
+      target.tgt = 0;
+      target.path = null;
+      game.step();
+    }
+    expect(target.hp).toBeLessThan(hp);
+    // more than one of its soldiers took the stones
+    expect(target.sol!.filter(s => s.hp < target.mhp).length).toBeGreaterThan(
+      1,
+    );
   });
 });

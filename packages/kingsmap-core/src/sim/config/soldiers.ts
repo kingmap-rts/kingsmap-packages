@@ -98,3 +98,13 @@ export const PUSH_SOFT = 0.35;
 
 /** blows and the crowd together move a soldier at most this far in a tick, besides his own step */
 export const PUSH_MAX = 0.07;
+
+/**
+ * A catapult's stone on troops (KAN-142) lands on its target's centre and hurts every foe soldier
+ * within SPLASH_R: each takes SPLASH_K of the stone's blow there, falling off to SPLASH_EDGE of
+ * that at the edge. A full squad under it loses about a fifth more than one target used to (it is not a
+ * squad breaker); buildings still take the whole blow, one target.
+ */
+export const SPLASH_R = 1.1;
+export const SPLASH_K = 0.35;
+export const SPLASH_EDGE = 0.5;

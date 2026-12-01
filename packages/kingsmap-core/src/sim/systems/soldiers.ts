@@ -269,6 +269,41 @@ export function woundUnit(
 }
 
 /**
+ * A blast at (x, y) (a catapult's stone, KAN-142): every soldier of a unit hostile to seat `by`
+ * within `r` takes `dmg` falling off linearly to `edge` of it at r; the fallen fall, a unit whose
+ * last soldier fell is killed. Units hit are marked struck now (lastHit).
+ */
+export function blast(
+  x: number,
+  y: number,
+  r: number,
+  dmg: number,
+  edge: number,
+  by: number,
+) {
+  const hitUnits: Unit[] = [];
+  for (const i of unitsNear(x, y, r + 1)) {
+    const u = G.units[i];
+    if (u.dead || u.kind !== 'u' || !hostile(by, u.owner)) continue;
+    let any = false;
+    for (const s of soldiersOf(u)) {
+      const d = dist(s.x, s.y, x, y);
+      if (d > r) continue;
+      s.hp -= dmg * (1 - (1 - edge) * (d / r));
+      s.hit = G.t;
+      any = true;
+    }
+    if (any) hitUnits.push(u);
+  }
+  for (const u of hitUnits) {
+    u.lastHit = G.t;
+    dropFallen(u, by);
+    if (u.hp <= 1e-9) kill(u, false, by);
+  }
+  return hitUnits.length;
+}
+
+/**
  * Hands k soldiers of a over to b (a squad joining another, KAN-39): the ones nearest b go, as they
  * stand, and walk to their new places.
  */
