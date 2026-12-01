@@ -385,19 +385,27 @@ function nearestLane(x: number, y: number) {
   const L = lanesOf.get(matchState) || indexLanes();
   const ids = L.at.get((y | 0) * MAP_W + (x | 0));
   if (!ids) return null;
-  let best: { x: number; y: number; d: number; id: number } | null = null;
+  let best: {
+    x: number;
+    y: number;
+    d: number;
+    id: number;
+    /** (x, y) lies past an end of the lane (its nearest point is that end) */
+    end: boolean;
+  } | null = null;
   for (const id of ids) {
     const x0 = L.ends[id * 4];
     const y0 = L.ends[id * 4 + 1];
     const dx = L.ends[id * 4 + 2] - x0;
     const dy = L.ends[id * 4 + 3] - y0;
     const l2 = dx * dx + dy * dy;
-    let t = l2 ? ((x - x0) * dx + (y - y0) * dy) / l2 : 0;
-    t = Math.max(0, Math.min(1, t));
+    const raw = l2 ? ((x - x0) * dx + (y - y0) * dy) / l2 : 0;
+    const t = Math.max(0, Math.min(1, raw));
     const px = x0 + dx * t;
     const py = y0 + dy * t;
     const d = Math.sqrt(sq(x - px) + sq(y - py));
-    if (!best || d < best.d) best = { x: px, y: py, d, id };
+    if (!best || d < best.d)
+      best = { x: px, y: py, d, id, end: raw <= 0 || raw >= 1 };
   }
   return best;
 }
@@ -451,6 +459,9 @@ export function laneSpot(x: number, y: number) {
   return nearestLane(x, y);
 }
 
+/** a point this close to a unit's own lane lies on its planks (their half width), tiles */
+const ON_OWN = 0.3;
+
 /** a point this close to a lane lies on it; a unit this close to a lane's end stands at it, tiles */
 const ON = 0.1;
 
@@ -493,7 +504,8 @@ export function laneExit(
   // and walks there; onto the planks of another bridge it goes by their shared end, below)
   if (!overWater(tx, ty) && crossLine(x, y, tx, ty)) return null;
   const L = lanesOf.get(matchState)!;
-  if (laneDist(L, n.id, tx, ty) <= ON) return null;
+  // (a point on its own lane's planks, within their width of the middle line: along them, KAN-168)
+  if (laneDist(L, n.id, tx, ty) <= ON_OWN) return null;
   const e = L.ends;
   const i = n.id * 4;
   let d0 = sq(e[i] - tx) + sq(e[i + 1] - ty);
@@ -536,7 +548,7 @@ export function stepsAshore(u: Unit) {
 }
 
 /** a unit crosses over to the planks of another bridge this near, tiles */
-const OVER = 1.6;
+const OVER = 2;
 
 /**
  * The unit crosses over to the lane of another bridge right beside its own (two bridges leave the
@@ -561,7 +573,16 @@ export function keepOnBridges() {
   for (const u of G.units) {
     if (u.dead || !overWater(u.x, u.y)) continue;
     const n = nearestLane(u.x, u.y);
-    if (!n || n.d <= LANE || stepsAshore(u) || crossesOver(u)) continue;
+    // (one on its way, past the end of its lane where the planks of several roads meet by a post,
+    // is going from one onto another: held at the end it would be pulled back every tick, KAN-168)
+    if (
+      !n ||
+      n.d <= LANE ||
+      stepsAshore(u) ||
+      crossesOver(u) ||
+      (n.end && !!u.path && u.path.length > 0)
+    )
+      continue;
     const k = (n.d - LANE) / n.d;
     const x = u.x + (n.x - u.x) * k;
     const y = u.y + (n.y - u.y) * k;
@@ -595,7 +616,13 @@ export function keepOnBridges() {
  * one still on the bank by the bridge's end does not bar one already on it either. Foes still meet.
  */
 export const passOnBridge = (a: Unit, b: Unit) =>
-  !hostile(a.owner, b.owner) && (onPlanks(a.x, a.y) || onPlanks(b.x, b.y));
+  !hostile(a.owner, b.owner) &&
+  (onPlanks(a.x, a.y) ||
+    onPlanks(b.x, b.y) ||
+    // a supply wagon and the troops of its side pass through each other anywhere: on a narrow neck
+    // of land a squad would shove a wagon along before it, or stick behind one standing (KAN-168)
+    a.type === 'wagon' ||
+    b.type === 'wagon');
 
 /** a point on the land this close to a lane's line stands in its file, tiles */
 const IN_FILE = 0.3;
@@ -681,7 +708,9 @@ export function laneEntry(
       : Math.min(len, Math.max(p.t, w1 + ENTRY_GAP));
   const ex = L.ends[n.id * 4] + p.ux * t;
   const ey = L.ends[n.id * 4 + 1] + p.uy * t;
-  if (!walkable(ex | 0, ey | 0)) return null;
+  // (a lane that begins over the water, where a road bends by a post, has no end on the land to
+  // line up at: the unit goes on as it is, KAN-168)
+  if (!walkable(ex | 0, ey | 0) || overWater(ex, ey)) return null;
   return Math.sqrt(sq(ex - x) + sq(ey - y)) <= ENTRY_ON ? null : [ex, ey];
 }
 

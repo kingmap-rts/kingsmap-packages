@@ -29,7 +29,7 @@ import {
   tileIndex,
   vecLen,
 } from '../util/geometry';
-import { paceAt, walkable } from '../world/terrain';
+import { dry as dryLand, paceAt, walkable } from '../world/terrain';
 import { unitMoved } from '../world/unitGrid';
 
 export function moveToward(
@@ -265,7 +265,6 @@ function blocked(u: Unit, x: number, y: number) {
 }
 
 export function followPath(e: Unit, speed: number, dt: number) {
-  // eslint-disable-next-line
   const p = e.path;
   if (!p || !p.length) return true;
   // a waypoint on the way is passed as soon as the unit stands in its tile: it never has to hit
@@ -401,9 +400,20 @@ function stepByTiles(e: Unit, p: Tile[], speed: number, dt: number) {
   if (!stepOk(ux + 0.5, uy + 0.5, wx + 0.5, wy + 0.5)) return false;
   const x0 = e.x;
   const y0 = e.y;
-  if (dist(e.x, e.y, ux + 0.5, uy + 0.5) > CENTRE)
-    moveToward(e, ux + 0.5, uy + 0.5, speed, dt);
-  else moveToward(e, wx + 0.5, wy + 0.5, speed, dt);
+  // on the way from its tile's centre to the next one's (on that line, past the centre) it goes on;
+  // off it, back to the centre first
+  const cx = ux + 0.5;
+  const cy = uy + 0.5;
+  const sx = wx - ux;
+  const sy = wy - uy;
+  const ox = e.x - cx;
+  const oy = e.y - cy;
+  const sl = Math.sqrt(sx * sx + sy * sy);
+  const along = (ox * sx + oy * sy) / sl;
+  const off = Math.abs(ox * sy - oy * sx) / sl;
+  if (dist(e.x, e.y, cx, cy) <= CENTRE || (along > 0 && off <= CENTRE))
+    moveToward(e, wx + 0.5, wy + 0.5, speed, dt);
+  else moveToward(e, cx, cy, speed, dt);
   return e.x !== x0 || e.y !== y0;
 }
 
@@ -418,6 +428,13 @@ export const SPIRAL = (() => {
 
 /** a tile to stand on: walkable and not over the water under a bridge */
 const dry = (x: number, y: number) => walkable(x, y) && !overWater(x, y);
+
+/** the tile (x, y) and all eight round it are dry land (no water, no planks, no mountain) */
+function inland(x: number, y: number) {
+  for (let oy = -1; oy <= 1; oy++)
+    for (let ox = -1; ox <= 1; ox++) if (!dryLand(x + ox, y + oy)) return false;
+  return true;
+}
 
 /** the first tile of SPIRAL round (x, y) that is `ok` and not taken, or null */
 function freeTile(
@@ -726,6 +743,21 @@ export function orderMove(
           freeTile(gx, gy, taken, dry) ||
           freeTile(gx, gy, taken, walkable);
         if (spot) [gx, gy] = spot;
+      }
+      // a squad's place on a tile by the water: on a free tile beside it with land all round, if
+      // there is one, so its soldiers and its ring stand clear of the shore (KAN-168)
+      if (u.n > 1 && !inland(gx, gy)) {
+        for (const [ox, oy] of SPIRAL.slice(1, 9))
+          if (
+            stand(gx + ox, gy + oy) &&
+            inland(gx + ox, gy + oy) &&
+            !taken.has(tileIndex(gx + ox, gy + oy))
+          ) {
+            gx += ox;
+            gy += oy;
+            exact = false;
+            break;
+          }
       }
       taken.add(tileIndex(gx, gy));
       if (exact) ends.push([ex, ey]);

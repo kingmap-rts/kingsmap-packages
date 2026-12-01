@@ -104,7 +104,7 @@ export function slotsOf(u: Unit, n: number): [number, number][] {
   const hy = u.hy / l;
   const out: [number, number][] = [];
   if (n <= 1) {
-    out.push([u.x, u.y]);
+    out.push(ashore(u.x, u.y, (u.x | 0) + 0.5, (u.y | 0) + 0.5));
     return out;
   }
   // on its way onto a bridge, the squad falls into single file on the land before the planks
@@ -133,9 +133,41 @@ export function slotsOf(u: Unit, n: number): [number, number][] {
   for (let i = 0; i < n; i++) {
     // more soldiers than the table knows: the rest stand in the middle
     const [c, a] = row[i] ?? [0, 0];
-    out.push([u.x - hy * c + hx * a, u.y + hx * c + hy * a]);
+    out.push(ashore(u.x - hy * c + hx * a, u.y + hx * c + hy * a, u.x, u.y));
   }
   return out;
+}
+
+/** a place in the ranks keeps this far from the water (and a bridge's side), tiles (KAN-168) */
+const SHORE_GAP = 0.3;
+
+/** (x, y) and the ground SHORE_GAP round it is dry land (no water, no planks, no mountain) */
+const firm = (x: number, y: number) =>
+  dry(x | 0, y | 0) &&
+  dry((x + SHORE_GAP) | 0, y | 0) &&
+  dry((x - SHORE_GAP) | 0, y | 0) &&
+  dry(x | 0, (y + SHORE_GAP) | 0) &&
+  dry(x | 0, (y - SHORE_GAP) | 0);
+
+/**
+ * A place in the ranks at (x, y) of a squad centred at (cx, cy) on the land, kept off the water's
+ * edge (KAN-168): where it is when it and the ground round it are dry land, else the farthest point
+ * toward the centre that is (a squad on a narrow neck of land or by the shore draws its flanks in),
+ * else the centre. A soldier never stands with his feet over the water beside the land.
+ */
+function ashore(
+  x: number,
+  y: number,
+  cx: number,
+  cy: number,
+): [number, number] {
+  if (firm(x, y)) return [x, y];
+  for (let k = 9; k >= 1; k--) {
+    const px = cx + ((x - cx) * k) / 10;
+    const py = cy + ((y - cy) * k) / 10;
+    if (firm(px, py)) return [px, py];
+  }
+  return [cx, cy];
 }
 
 /**

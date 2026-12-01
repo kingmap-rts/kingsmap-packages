@@ -337,14 +337,25 @@ describe('the case from staging: continent seed 5, a diagonal bridge to a post o
   it('a squad below the post walks onto the bridge and over it, no jitter at its end', () => {
     // the road (85, 21)–(81, 28) crosses a lake north-west to south-east; the post (81, 28)
     // stands where the bridge touches the shore, and the planks run over a corner of the land
-    const game = createGame({ seed: 5, headless: true, humans: {} });
-    for (let i = 0; i < 1800; i++) game.step();
+    // (the posts are laid as the match laid them, on the same map, not by replaying its bots)
+    const game = createGame({ seed: 5, headless: true, humans: { 0: 'me' } });
+    for (const b of G.buildings)
+      if (b.type !== 'hq' || b.owner > 0) b.dead = true;
+    for (const u of G.units) u.dead = true;
+    for (const p of G.players) if (p.id > 0) p.alive = false;
+    G.players[0].hq.x = 78;
+    G.players[0].hq.y = 34;
+    addBuilding('depot', 0, 81, 28);
+    addBuilding('depot', 0, 85, 21);
+    recomputeNetwork();
+    game.step();
     const l = G.links.find(
       k =>
         (k.a.x === 81 && k.a.y === 28 && k.b.x === 85 && k.b.y === 21) ||
         (k.b.x === 81 && k.b.y === 28 && k.a.x === 85 && k.a.y === 21),
     );
     expect(l, 'the road of the case').toBeTruthy();
+    expect(lanesOf(l!).length, 'its bridge').toBeGreaterThan(0);
     G.players[l!.owner].bot = false;
     for (const [sx, sy] of [
       [80.5, 30.2],
