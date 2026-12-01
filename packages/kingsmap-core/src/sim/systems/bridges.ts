@@ -114,6 +114,13 @@ export interface Lanes {
   ends: number[];
   /** tile → the lanes (index into ends / 4) that pass within reach of it */
   at: Map<number, number[]>;
+  /**
+   * where the water under every lane begins and ends: w0, w1 along it from (x0, y0), tiles (the
+   * planks between them have no land beside them to step on from: only the ends do)
+   */
+  wet: number[];
+  /** tile → the steps out of it that cross a bridge's side (bits of stepBit), see indexBans */
+  ban: Uint16Array;
 }
 const lanesOf = new WeakMap<Match, Lanes>();
 
@@ -161,9 +168,169 @@ function indexLanes(): Lanes {
       }
     }
   }
-  const lanes = { ends, at };
+  const wet: number[] = [];
+  for (let id = 0; id < ends.length / 4; id++) {
+    const [x0, y0, x1, y1] = ends.slice(id * 4, id * 4 + 4);
+    const len = Math.sqrt(sq(x1 - x0) + sq(y1 - y0));
+    const n = Math.max(1, Math.ceil(len / 0.05));
+    let w0 = len;
+    let w1 = 0;
+    for (let j = 0; j <= n; j++) {
+      const x = x0 + ((x1 - x0) * j) / n;
+      const y = y0 + ((y1 - y0) * j) / n;
+      if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
+      if (terrainMap[(y | 0) * MAP_W + (x | 0)] !== WATER) continue;
+      const t = (len * j) / n;
+      if (t < w0) w0 = t;
+      if (t > w1) w1 = t;
+    }
+    wet.push(w0, w1);
+  }
+  const lanes: Lanes = { ends, at, wet, ban: new Uint16Array(TILES) };
+  indexBans(lanes);
   lanesOf.set(matchState, lanes);
   return lanes;
+}
+
+/*
+ * A bridge is walked on and off at its two ends only (KAN-154): its long sides stand over the
+ * water, however near the shore runs beside them. Every step between a tile over a bridge's water
+ * and a neighbouring tile is checked once, when the lanes are indexed; a step that would cross the
+ * side of the planks is banned both ways. A*, every unit and soldier on the move and every push
+ * read the bans (stepOk), so nobody ever climbs on or off a bridge sideways.
+ */
+
+/** the bit of the step (dx, dy) (each -1, 0 or 1) in Lanes.ban */
+export const stepBit = (dx: number, dy: number) => 1 << ((dy + 1) * 3 + dx + 1);
+
+/** a tile over the water belongs to a lane this close to its centre, tiles */
+const OWN = 1.1;
+
+/** a land tile whose centre lies this close to a lane is on its line (an islet under it), tiles */
+const ON_LINE = 0.35;
+
+/** a step at least this much along a lane (the cosine) goes along it, not across */
+const ALONG = 0.5;
+
+/** a land tile this far past the water's ends along a lane (its centre) lies at the bridge's end */
+const END_SLACK = 0.1;
+
+/** a land tile at a bridge's end lies this close to its line at most, tiles */
+const END_REACH = 1.5;
+
+/**
+ * a land tile whose centre lies this close to a lane, and at most THROUGH_T past where the water
+ * begins, has the lane's line run through it at the bridge's end, tiles
+ */
+const THROUGH = 0.75;
+const THROUGH_T = 0.6;
+
+/** where the point (x, y) lies against the lane id: along it from (x0, y0) and off its line, tiles */
+function laneAt(L: Lanes, id: number, x: number, y: number) {
+  const x0 = L.ends[id * 4];
+  const y0 = L.ends[id * 4 + 1];
+  const dx = L.ends[id * 4 + 2] - x0;
+  const dy = L.ends[id * 4 + 3] - y0;
+  const len = Math.sqrt(dx * dx + dy * dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const t = (x - x0) * ux + (y - y0) * uy;
+  const off = Math.abs((x - x0) * uy - (y - y0) * ux);
+  return { t, off, ux, uy };
+}
+
+/**
+ * May a unit step between the tile w over a bridge's water and its neighbour n (dx, dy away)? Over
+ * the water of the same bridge: yes. Onto the land: only along the bridge and at one of its ends
+ * (or onto an islet the bridge runs over). A tile over the water with no lane near it (a corner a
+ * road clips) is as the land is: free.
+ */
+function stepAllowed(
+  L: Lanes,
+  w: number,
+  n: number,
+  dx: number,
+  dy: number,
+  nWet: boolean,
+) {
+  const ids = L.at.get(w);
+  if (!ids) return true;
+  const wx = (w % MAP_W) + 0.5;
+  const wy = ((w / MAP_W) | 0) + 0.5;
+  const nx = wx + dx;
+  const ny = wy + dy;
+  const sl = Math.sqrt(dx * dx + dy * dy);
+  let owned = false;
+  for (const id of ids) {
+    if (laneAt(L, id, wx, wy).off > OWN) continue;
+    owned = true;
+    const p = laneAt(L, id, nx, ny);
+    if (nWet) {
+      if (p.off <= OWN) return true;
+      continue;
+    }
+    if (Math.abs((dx * p.ux + dy * p.uy) / sl) < ALONG) continue;
+    if (p.off <= ON_LINE) return true;
+    if (p.off > END_REACH) continue;
+    const w0 = L.wet[id * 2];
+    const w1 = L.wet[id * 2 + 1];
+    if (p.t <= w0 + END_SLACK || p.t >= w1 - END_SLACK) return true;
+    // the line itself runs through the land tile at the water's end (a slanting bridge)
+    if (p.off <= THROUGH && (p.t <= w0 + THROUGH_T || p.t >= w1 - THROUGH_T))
+      return true;
+  }
+  return !owned;
+}
+
+/** bans every step across a bridge's side (see stepAllowed), both ways */
+function indexBans(L: Lanes) {
+  const ban = L.ban;
+  for (let w = 0; w < TILES; w++) {
+    if (bridgeMap[w] !== 1 || terrainMap[w] !== WATER) continue;
+    const x = w % MAP_W;
+    const y = (w / MAP_W) | 0;
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx;
+        const ny = y + dy;
+        if (!walkable(nx, ny)) continue;
+        const n = ny * MAP_W + nx;
+        const nWet = terrainMap[n] === WATER;
+        if (stepAllowed(L, w, n, dx, dy, nWet)) continue;
+        ban[w] |= stepBit(dx, dy);
+        ban[n] |= stepBit(-dx, -dy);
+      }
+  }
+}
+
+const NO_BANS = new Uint16Array(TILES);
+
+/** the bans of the active match's bridges as they stand (see indexBans) */
+export function stepBans(): Uint16Array {
+  if (!G || !G.links) return NO_BANS;
+  const L = lanesOf.get(matchState) || indexLanes();
+  // (a match saved before the bans were kept: worked out again from the same lanes)
+  if (!L.ban || !L.wet) return indexLanes().ban;
+  return L.ban;
+}
+
+/**
+ * May a unit (or a soldier) move from (x0, y0) to (x1, y1), a step of at most a tile: (x1, y1)
+ * stands on ground troops can stand on, and the step does not cross a bridge's side.
+ */
+export function stepOk(x0: number, y0: number, x1: number, y1: number) {
+  const bx = x1 | 0;
+  const by = y1 | 0;
+  if (!walkable(bx, by)) return false;
+  const ax = x0 | 0;
+  const ay = y0 | 0;
+  if (ax === bx && ay === by) return true;
+  const dx = bx - ax;
+  const dy = by - ay;
+  if (dx < -1 || dx > 1 || dy < -1 || dy > 1) return true;
+  if (ax < 0 || ay < 0 || ax >= MAP_W || ay >= MAP_H) return true;
+  return (stepBans()[ay * MAP_W + ax] & stepBit(dx, dy)) === 0;
 }
 
 /** the point of the nearest lane to (x, y) and how far off it (x, y) lies, or null if none is near */
@@ -201,8 +368,38 @@ export const overWater = (x: number, y: number) => {
  */
 export function onLane(x: number, y: number): [number, number] | null {
   const n = nearestLane(x, y);
-  if (!n || (n.d > CATCH && !overWater(x, y))) return null;
+  if (!n) return null;
+  if (!overWater(x, y)) {
+    if (n.d > CATCH) return null;
+    // on the land beside the planks (not past an end of the water): no lane, the bridge's side
+    // is no way on (KAN-154)
+    const L = lanesOf.get(matchState)!;
+    const t = laneAt(L, n.id, x, y).t;
+    if (t > L.wet[n.id * 2] && t < L.wet[n.id * 2 + 1]) return null;
+  }
   return walkable(n.x | 0, n.y | 0) ? [n.x, n.y] : null;
+}
+
+/**
+ * The way along the bridge at (x, y) (over its water): the unit vector of its middle line, or null
+ * off a bridge's water
+ */
+export function laneDir(x: number, y: number): [number, number] | null {
+  if (!overWater(x, y)) return null;
+  const n = nearestLane(x, y);
+  if (!n) return null;
+  const L = lanesOf.get(matchState)!;
+  const p = laneAt(L, n.id, x, y);
+  return [p.ux, p.uy];
+}
+
+/**
+ * The nearest point of the middle line of the bridge at (x, y) (over its water) and how far off it
+ * (x, y) lies, or null off a bridge's water
+ */
+export function laneSpot(x: number, y: number) {
+  if (!overWater(x, y)) return null;
+  return nearestLane(x, y);
 }
 
 /** a point this close to a lane lies on it; a unit this close to a lane's end stands at it, tiles */
@@ -266,13 +463,13 @@ export function stepsAshore(u: Unit) {
   return (
     Math.abs(wx - (u.x | 0)) <= 1 &&
     Math.abs(wy - (u.y | 0)) <= 1 &&
-    walkable(wx, wy) &&
+    stepOk(u.x, u.y, wx + 0.5, wy + 0.5) &&
     !overWater(wx + 0.5, wy + 0.5) &&
     !onLane(wx + 0.5, wy + 0.5)
   );
 }
 
-/** keeps every unit standing over the water of a bridge on its middle line (after separation) */
+/** keeps every unit and soldier standing over the water of a bridge on its middle line (after separation) */
 export function keepOnBridges() {
   for (const u of G.units) {
     if (u.dead || !overWater(u.x, u.y)) continue;
@@ -281,10 +478,26 @@ export function keepOnBridges() {
     const k = (n.d - LANE) / n.d;
     const x = u.x + (n.x - u.x) * k;
     const y = u.y + (n.y - u.y) * k;
-    if (!walkable(x | 0, y | 0)) continue;
+    if (!stepOk(u.x, u.y, x, y)) continue;
     u.x = x;
     u.y = y;
     unitMoved(u);
+  }
+  // and every soldier over a bridge's water, a fight's step or a shove aside notwithstanding
+  // (KAN-154)
+  for (const u of G.units) {
+    if (u.dead || !u.sol) continue;
+    for (const s of u.sol) {
+      if (!overWater(s.x, s.y)) continue;
+      const n = nearestLane(s.x, s.y);
+      if (!n || n.d <= LANE) continue;
+      const k = (n.d - LANE) / n.d;
+      const x = s.x + (n.x - s.x) * k;
+      const y = s.y + (n.y - s.y) * k;
+      if (!stepOk(s.x, s.y, x, y)) continue;
+      s.x = x;
+      s.y = y;
+    }
   }
 }
 
@@ -296,3 +509,103 @@ export function keepOnBridges() {
  */
 export const passOnBridge = (a: Unit, b: Unit) =>
   !hostile(a.owner, b.owner) && (overWater(a.x, a.y) || overWater(b.x, b.y));
+
+/**
+ * Can troops walk straight from (x0, y0) to (x1, y1): openLine (no water without a bridge, no
+ * mountain between), and the line climbs on or off no bridge across its side (KAN-154). Blades
+ * never reach over a bridge's side either: a foe on the planks is fought from its ends.
+ */
+export function crossLine(x0: number, y0: number, x1: number, y1: number) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const n = Math.ceil(Math.sqrt(dx * dx + dy * dy) / 0.3);
+  let px = x0;
+  let py = y0;
+  for (let i = 1; i <= n; i++) {
+    const k = i / n;
+    const x = x0 + dx * k;
+    const y = y0 + dy * k;
+    if (!stepOk(px, py, x, y)) return false;
+    px = x;
+    py = y;
+  }
+  return true;
+}
+
+/** a point this close to the line of a bridge's lane lies on it (a side spot of a foe on it), tiles */
+const ON_SIDE = 0.35;
+
+/** does (x, y) lie on the line (run on past its ends) of the bridge at (bx, by) (over its water) */
+export function onLineOf(bx: number, by: number, x: number, y: number) {
+  if (!overWater(bx, by)) return false;
+  const n = nearestLane(bx, by);
+  if (!n) return false;
+  return laneAt(lanesOf.get(matchState)!, n.id, x, y).off <= ON_SIDE;
+}
+
+/**
+ * Where a unit or a soldier at (x, y) on the land heads first on its way to the point (tx, ty) over
+ * a bridge's water (KAN-154): the nearest point of that bridge's lane on the land at its nearer end,
+ * so it lines up with the planks before it steps on and walks onto them along the bridge (stepping
+ * on off the line, it would be pulled onto it at once: a jump). Null when (x, y) is over the water,
+ * (tx, ty) is not, or (x, y) already stands on that point.
+ */
+export function laneEntry(
+  x: number,
+  y: number,
+  tx: number,
+  ty: number,
+): [number, number] | null {
+  if (overWater(x, y) || !overWater(tx, ty)) return null;
+  const n = nearestLane(tx, ty);
+  if (!n) return null;
+  const L = lanesOf.get(matchState)!;
+  const p = laneAt(L, n.id, x, y);
+  const w0 = L.wet[n.id * 2];
+  const w1 = L.wet[n.id * 2 + 1];
+  const len = Math.sqrt(
+    sq(L.ends[n.id * 4 + 2] - L.ends[n.id * 4]) +
+      sq(L.ends[n.id * 4 + 3] - L.ends[n.id * 4 + 1]),
+  );
+  const t =
+    p.t < (w0 + w1) / 2
+      ? Math.max(0, Math.min(p.t, w0 - ENTRY_GAP))
+      : Math.min(len, Math.max(p.t, w1 + ENTRY_GAP));
+  const ex = L.ends[n.id * 4] + p.ux * t;
+  const ey = L.ends[n.id * 4 + 1] + p.uy * t;
+  if (!walkable(ex | 0, ey | 0)) return null;
+  return Math.sqrt(sq(ex - x) + sq(ey - y)) <= ENTRY_ON ? null : [ex, ey];
+}
+
+/** where a unit lines up before the planks: this far short of the water, along the lane, tiles */
+const ENTRY_GAP = 0.05;
+
+/** a unit this close to its point before the planks stands on it, tiles */
+const ENTRY_ON = 0.06;
+
+/** a squad this close to a lane's line on the land at a bridge's end walks it in single file, tiles */
+const LANDING_ON = 0.2;
+
+/** a squad heading at least this much along a lane (the cosine) walks it, rather than across it */
+const LANDING_ALONG = 0.7;
+
+/**
+ * Does a squad at (x, y) facing (hx, hy) (a unit vector) stand on the land at a bridge's end on
+ * its way along the lane: within LANDING_ON of the lane (its run onto the land) and facing along
+ * it. Its soldiers then line up in single file before the planks, not as they step on (KAN-154).
+ * Gives the lane's direction (the way the squad faces), or null.
+ */
+export function onLanding(
+  x: number,
+  y: number,
+  hx: number,
+  hy: number,
+): [number, number] | null {
+  if (overWater(x, y)) return null;
+  const n = nearestLane(x, y);
+  if (!n || n.d > LANDING_ON) return null;
+  const p = laneAt(lanesOf.get(matchState)!, n.id, x, y);
+  const c = p.ux * hx + p.uy * hy;
+  if (Math.abs(c) < LANDING_ALONG) return null;
+  return c < 0 ? [-p.ux, -p.uy] : [p.ux, p.uy];
+}

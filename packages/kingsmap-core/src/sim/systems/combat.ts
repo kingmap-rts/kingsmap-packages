@@ -10,7 +10,8 @@ import { findPath, walkWithin } from './pathfinding';
 import { takeable } from './capture';
 import { taskLive } from './sabotage';
 import { dist, segmentDist, tileIndex, vecLen } from '../util/geometry';
-import { openLine, walkable } from '../world/terrain';
+import { walkable } from '../world/terrain';
+import { crossLine, laneDir, onLineOf } from './bridges';
 import { rand } from '../util/rng';
 import { lootCarried, centerX, centerY } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
@@ -126,7 +127,7 @@ export function wayTo(u: Unit, t: Entity, ordered: boolean): boolean {
   if (!melee(u)) return true;
   const tx = centerX(t);
   const ty = centerY(t);
-  if (openLine(u.x, u.y, tx, ty)) return true;
+  if (crossLine(u.x, u.y, tx, ty)) return true;
   const d = dist(u.x, u.y, tx, ty);
   const cap = ordered
     ? d * ORDER_DETOUR + ORDER_SLACK
@@ -136,7 +137,7 @@ export function wayTo(u: Unit, t: Entity, ordered: boolean): boolean {
 
 /** a melee unit u reaches t from where it stands only with no water or mountain between them */
 export const bladeLine = (u: Unit, t: Entity) =>
-  !melee(u) || openLine(u.x, u.y, centerX(t), centerY(t));
+  !melee(u) || crossLine(u.x, u.y, centerX(t), centerY(t));
 
 /**
  * The four sides of a foe a melee unit fights from: front, left flank, right flank, rear. They are
@@ -181,7 +182,14 @@ export const touch = (u: Unit, t: Unit) => bodyR(u) + bodyR(t) + 0.05;
 
 /** where side k of foe t is for unit u (tiles) */
 export function sideSpot(u: Unit, t: Unit, k: number): [number, number] {
-  const [fx, fy] = frontOf(t);
+  let [fx, fy] = frontOf(t);
+  // on a bridge its front and rear lie along the planks (KAN-154)
+  const lane = laneDir(t.x, t.y);
+  if (lane) {
+    const s = lane[0] * fx + lane[1] * fy < 0 ? -1 : 1;
+    fx = lane[0] * s;
+    fy = lane[1] * s;
+  }
   // front, its left (seen from the foe), its right, behind it
   const dx = k === 0 ? fx : k === 1 ? fy : k === 2 ? -fy : -fx;
   const dy = k === 0 ? fy : k === 1 ? -fx : k === 2 ? fx : -fy;
@@ -266,6 +274,12 @@ const ROUND = 1.5;
 function open(u: Unit, t: Unit, k: number, round = false) {
   const [x, y] = sideSpot(u, t, k);
   if (!walkable(x | 0, y | 0)) return false;
+  // a foe on a bridge has no flanks, and nobody walks round it over the planks: it is fought from
+  // the end of the bridge one comes from (KAN-154)
+  if (laneDir(t.x, t.y)) {
+    if (!onLineOf(t.x, t.y, x, y)) return false;
+    round = false;
+  }
   for (const i of bodiesNear(x, y)) {
     const o = G.units[i];
     if (o === u || o === t || o.dead) continue;

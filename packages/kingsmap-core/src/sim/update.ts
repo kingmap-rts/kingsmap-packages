@@ -51,7 +51,7 @@ import {
 import { diploTick, hostile } from './systems/diplomacy';
 import { banditLoot, sendCaravan, wagonTick } from './systems/logistics';
 import { convoyRoute, routeLeft, stepAlong } from './systems/roadTravel';
-import { keepOnBridges, passOnBridge } from './systems/bridges';
+import { keepOnBridges, passOnBridge, stepOk } from './systems/bridges';
 import {
   followPath,
   moveToward,
@@ -72,7 +72,7 @@ import { goodsTotal } from './util/resources';
 import { rand } from './util/rng';
 import { centerX, centerY, isDepot } from './world/entities';
 import { msg, notify, snapshot } from './world/events';
-import { openLine, walkable } from './world/terrain';
+import { openLine } from './world/terrain';
 import {
   dropUnitGrid,
   fileUnits,
@@ -795,12 +795,12 @@ function separate(started: number) {
       const m = vecLen(px, py);
       const ka = ga && (capped ? ga * budget(i, m * ga) : ga);
       const kb = gb && (capped ? gb * budget(j, m * gb) : gb);
-      if (ka && walkable((a.x - px * ka) | 0, (a.y - py * ka) | 0)) {
+      if (ka && stepOk(a.x, a.y, a.x - px * ka, a.y - py * ka)) {
         a.x -= px * ka;
         a.y -= py * ka;
         unitMoved(a);
       }
-      if (kb && walkable((b.x + px * kb) | 0, (b.y + py * kb) | 0)) {
+      if (kb && stepOk(b.x, b.y, b.x + px * kb, b.y + py * kb)) {
         b.x += px * kb;
         b.y += py * kb;
         unitMoved(b);

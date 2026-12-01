@@ -159,3 +159,264 @@ describe('bridge lanes (KAN-53)', () => {
     expect(ours.dead || foe.dead).toBe(true);
   });
 });
+
+/**
+ * KAN-154: a bridge is stepped on and off at its two ends only. A bridge running along a shore:
+ * water x = 30..36, y = 38..45 (the river's south bank from y = 46), a strip of land y = 38,
+ * x = 31..35 right beside the planks (mountains north of it, water at its ends), the road of seat 0
+ * between posts (29, 39) and (37, 39) on the bridge along y = 39.5 (one tile row of planks).
+ */
+function shore() {
+  const game = createGame({
+    seed: 12,
+    headless: true,
+    humans: { 0: 'me', 1: 'foe' },
+  });
+  const G = game.world;
+  for (const bd of G.buildings)
+    if (bd.type !== 'hq' || bd.owner > 1) bd.dead = true;
+  for (const u of G.units) u.dead = true;
+  for (const p of G.players) if (p.id > 1) p.alive = false;
+  for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
+  for (let y = 38; y <= 45; y++)
+    for (let x = 30; x <= 36; x++) terrainMap[y * MAP_W + x] = Terrain.Water;
+  for (let x = 31; x <= 35; x++) terrainMap[38 * MAP_W + x] = Terrain.Plain;
+  for (let y = 20; y < 38; y++)
+    for (let x = 30; x <= 36; x++) terrainMap[y * MAP_W + x] = Terrain.Mountain;
+  G.players[0].hq.x = 20;
+  G.players[0].hq.y = 40;
+  G.players[1].hq.x = 70;
+  G.players[1].hq.y = 40;
+  addBuilding('depot', 0, 29, 39);
+  addBuilding('depot', 0, 37, 39);
+  recomputeNetwork();
+  const lanes = bridgeLanes(terrainMap, 29, 39, 37, 39);
+  expect(lanes.length).toBe(4);
+  // one row of planks: the strip beside them is land
+  for (let x = 30; x <= 36; x++) expect(bridgeMap[39 * MAP_W + x]).toBe(1);
+  for (let x = 30; x <= 36; x++) expect(bridgeMap[40 * MAP_W + x]).toBe(0);
+  return { game, lane: [...lanes] as [number, number, number, number] };
+}
+
+const wet = (x: number, y: number) =>
+  terrainMap[(y | 0) * MAP_W + (x | 0)] === Terrain.Water;
+
+/**
+ * Steps the match `secs` seconds and watches every unit and soldier: whoever steps from the land
+ * onto a bridge's water (or back) does it at an end, from a point on its line beyond the water
+ * (x <= 30 or x >= 37 here, within `reach` of y = 39.5); nobody stands in the water off a bridge,
+ * and nobody over a bridge's water stands farther than `room` off its middle line.
+ */
+function watchEnds(
+  game: Game,
+  lane: number[],
+  secs: number,
+  room: number,
+  keep: Unit[] = [],
+  each?: () => void,
+) {
+  const was = new Map<object, [number, number]>();
+  for (let i = 0; i < secs * 10; i++) {
+    for (const u of keep) u.supplied = true;
+    game.step();
+    for (const u of game.world.units) {
+      if (u.dead) continue;
+      const bodies: { x: number; y: number }[] = [u, ...(u.sol || [])];
+      for (const b of bodies) {
+        const prev = was.get(b);
+        was.set(b, [b.x, b.y]);
+        if (!wet(b.x, b.y)) continue;
+        const k = (b.y | 0) * MAP_W + (b.x | 0);
+        if (bridgeMap[k] !== 1)
+          expect.fail(`a body of unit ${u.id} in the water at ${b.x},${b.y}`);
+        const d = offLane(lane, b.x, b.y);
+        if (d > room)
+          expect.fail(
+            `a body of unit ${u.id} ${d.toFixed(2)} off the planks' middle at ${b.x.toFixed(2)},${b.y.toFixed(2)}`,
+          );
+        if (prev && !wet(prev[0], prev[1])) {
+          const [px, py] = prev;
+          if ((px > 30 && px < 37) || Math.abs(py - 39.5) > 1)
+            expect.fail(
+              `a body of unit ${u.id} climbed on the planks from the side, from ${px.toFixed(2)},${py.toFixed(2)}`,
+            );
+        }
+      }
+    }
+    each?.();
+  }
+}
+
+describe('bridges are walked on and off at their ends (KAN-154)', () => {
+  it('nobody climbs on the planks from the land beside them', () => {
+    const { game, lane } = shore();
+    // squads and lone soldiers on the strip right beside the planks, sent across the bridge: there
+    // is no way on from the strip, so they stay on it
+    const us = [squad(0, 32, 38, 5), squad(0, 34, 38, 1)];
+    game.apply(0, {
+      t: 'move',
+      ids: us.map(u => u.id),
+      x: 44,
+      y: 39,
+      mode: 'move',
+    });
+    watchEnds(game, lane, 20, ROOM, us);
+    for (const u of us) {
+      expect(u.y).toBeLessThan(39);
+      for (const s of u.sol!) expect(wet(s.x, s.y)).toBe(false);
+    }
+  });
+
+  it('a squad goes over a bridge along a shore by its ends only', () => {
+    const { game, lane } = shore();
+    const us = [squad(0, 24, 37, 5), squad(0, 23, 41, 3)];
+    game.apply(0, {
+      t: 'move',
+      ids: us.map(u => u.id),
+      x: 44,
+      y: 39,
+      mode: 'move',
+    });
+    watchEnds(game, lane, 40, ROOM, us);
+    for (const u of us) expect(u.x).toBeGreaterThan(38);
+  });
+
+  it('a squad sent to the middle of the planks gets there by an end, not from the strip beside', () => {
+    const { game, lane } = shore();
+    const u = squad(0, 28, 37, 3);
+    game.apply(0, { t: 'move', ids: [u.id], x: 33, y: 39, mode: 'move' });
+    watchEnds(game, lane, 25, ROOM, [u]);
+    // (a place in the ranks on the planks moves to the land, KAN-59: the strip cannot be got at)
+    expect(u.x < 30 || u.x > 37).toBe(true);
+  });
+});
+
+describe('fights on a bridge (KAN-154)', () => {
+  /** swinging soldiers of each seat this tick */
+  const swinging = (game: Game, seat: number) => {
+    let n = 0;
+    for (const u of game.world.units)
+      if (!u.dead && u.owner === seat)
+        for (const s of u.sol || []) if (s.sw >= 0) n++;
+    return n;
+  };
+
+  it('two columns meeting in the middle of a bridge fight head to head, nobody over the water', () => {
+    const { game, lane } = river([26, 40], [35, 40]);
+    const ours = squad(0, 27, 40, 5);
+    const foe = squad(1, 35, 40, 5);
+    game.apply(0, { t: 'move', ids: [ours.id], x: 40, y: 40, mode: 'amove' });
+    game.apply(1, { t: 'move', ids: [foe.id], x: 22, y: 40, mode: 'amove' });
+    let most = [0, 0];
+    let mid = 0;
+    let blows = 0;
+    for (let s = 0; s < 80 && !(ours.dead || foe.dead); s++) {
+      watch(game, lane, 1, ROOM, [ours, foe]);
+      for (const u of [ours, foe])
+        for (const sol of u.sol || [])
+          if (wet(sol.x, sol.y) && offLane(lane, sol.x, sol.y) > ROOM)
+            expect.fail(
+              `a soldier ${offLane(lane, sol.x, sol.y)} off the planks`,
+            );
+      const a = swinging(game, 0);
+      const b = swinging(game, 1);
+      most = [Math.max(most[0], a), Math.max(most[1], b)];
+      if (a + b) blows++;
+      if (overWater(ours) && overWater(foe) && ours.tgt === foe.id) mid++;
+    }
+    expect(mid).toBeGreaterThan(0);
+    expect(blows).toBeGreaterThan(0);
+    expect(most[0]).toBeLessThanOrEqual(1);
+    expect(most[1]).toBeLessThanOrEqual(1);
+    expect(ours.dead || foe.dead).toBe(true);
+  });
+
+  it('every soldier of the columns stays on the planks every tick of the fight', () => {
+    const { game, lane } = river([27, 38], [35, 42]);
+    const ours = squad(0, 28, 38, 5);
+    const foe = squad(1, 35, 42, 5);
+    game.apply(0, { t: 'move', ids: [ours.id], x: 40, y: 42, mode: 'amove' });
+    game.apply(1, { t: 'move', ids: [foe.id], x: 22, y: 38, mode: 'amove' });
+    let most = 0;
+    for (let i = 0; i < 800 && !(ours.dead || foe.dead); i++) {
+      game.step();
+      for (const u of [ours, foe])
+        for (const s of u.sol || []) {
+          if (!wet(s.x, s.y)) continue;
+          if (bridgeMap[(s.y | 0) * MAP_W + (s.x | 0)] !== 1)
+            expect.fail('a soldier in the water');
+          most = Math.max(most, offLane(lane, s.x, s.y));
+        }
+    }
+    expect(most).toBeLessThanOrEqual(ROOM);
+  });
+
+  it('a squad holding the bank at the end of a bridge meets the column with its whole front', () => {
+    const { game, lane } = river([26, 40], [35, 40]);
+    // ours stands on the west bank at the bridge's end, facing it; the foe comes over the bridge
+    const ours = squad(0, 28, 40, 5);
+    ours.hx = 1;
+    ours.hy = 0;
+    const foe = squad(1, 36, 40, 5);
+    game.apply(1, { t: 'move', ids: [foe.id], x: 22, y: 40, mode: 'amove' });
+    let most = [0, 0];
+    for (let s = 0; s < 80 && !(ours.dead || foe.dead); s++) {
+      watch(game, lane, 1, ROOM, [ours, foe]);
+      most = [
+        Math.max(most[0], swinging(game, 0)),
+        Math.max(most[1], swinging(game, 1)),
+      ];
+    }
+    // the bank's front strikes with more than one blade, the column's head with one
+    expect(most[0]).toBeGreaterThan(1);
+    expect(most[1]).toBeLessThanOrEqual(2);
+    // holding the bridge pays: the column falls
+    expect(foe.dead).toBe(true);
+    expect(ours.dead).toBeFalsy();
+  });
+});
+
+describe('stepping onto a bridge is a walk, not a jump (KAN-154)', () => {
+  for (const [name, a, b, from, to] of [
+    ['straight, from along the bank', [26, 40], [35, 40], [29, 30], [38, 42]],
+    [
+      'straight, from the bank downstream',
+      [26, 40],
+      [35, 40],
+      [29, 50],
+      [38, 38],
+    ],
+    ['slanting, at an angle', [27, 38], [35, 42], [25, 30], [40, 45]],
+  ] as [string, number[], number[], number[], number[]][])
+    it(`nobody is pulled onto the planks in one tick (${name})`, () => {
+      const { game } = river(a as [number, number], b as [number, number]);
+      const us = [
+        squad(0, from[0], from[1], 5),
+        squad(0, from[0] - 1, from[1] - 1, 3),
+      ];
+      game.apply(0, {
+        t: 'move',
+        ids: us.map(u => u.id),
+        x: to[0],
+        y: to[1],
+        mode: 'move',
+      });
+      const was = new Map<object, [number, number]>();
+      let most = 0;
+      for (let i = 0; i < 300; i++) {
+        for (const u of us) u.supplied = true;
+        game.step();
+        for (const u of us)
+          for (const body of [u, ...u.sol!]) {
+            const p = was.get(body);
+            if (p)
+              most = Math.max(most, Math.hypot(body.x - p[0], body.y - p[1]));
+            was.set(body, [body.x, body.y]);
+          }
+      }
+      // everyone got over
+      for (const u of us) expect(u.x).toBeGreaterThan(34);
+      // a tick's step: a soldier's pace (1.6 × the squad's), nothing more
+      expect(most).toBeLessThan(0.25);
+    });
+});

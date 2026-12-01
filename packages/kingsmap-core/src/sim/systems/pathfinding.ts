@@ -8,6 +8,7 @@ import { ROAD_PACE } from '../config/network';
 import { roadDist, roadMap, roadSum, terrainMap } from '../state';
 import { tileIndex } from '../util/geometry';
 import { walkable } from '../world/terrain';
+import { stepBans } from './bridges';
 
 // enum codes read once: `Terrain.X` / `Deposit.X` go through CommonJS re-export getters, which cost
 // about a third of tick time when read per tile (KAN-88)
@@ -107,6 +108,12 @@ export const NEIGHBOURS = [
   [-1, -1, 1.414],
 ];
 
+/**
+ * the bit of each step of NEIGHBOURS in the bridges' bans (stepBans: no way on or off a bridge
+ * across its side, KAN-154; a ban holds both ways, so a search back from a goal reads it too)
+ */
+const STEP_BITS = NEIGHBOURS.map(([dx, dy]) => 1 << ((dy + 1) * 3 + dx + 1));
+
 /** a step onto a road tile costs this share of a step over open ground */
 const ROAD_COST = 1 / ROAD_PACE;
 
@@ -171,6 +178,7 @@ export function guideField(
 ): number {
   fieldNo++;
   const no = fieldNo;
+  const ban = stepBans();
   let left = 0;
   for (const k of need)
     if (fieldNeed[k] !== no) {
@@ -198,7 +206,10 @@ export function guideField(
     // a unit steps from the neighbour onto cur: the step costs what entering cur costs
     const enter =
       roadMap[cur] === 1 ? ROAD_COST : terrainMap[cur] === FOREST ? 1.3 : 1;
-    for (const [dx, dy, c] of NEIGHBOURS) {
+    const banned = ban[cur];
+    for (let q = 0; q < 8; q++) {
+      const [dx, dy, c] = NEIGHBOURS[q];
+      if (banned & STEP_BITS[q]) continue;
       const nx = cx + dx;
       const ny = cy + dy;
       if (box && (nx < box[0] || ny < box[1] || nx > box[2] || ny > box[3]))
@@ -241,6 +252,7 @@ export function findPath(
   const si = tileIndex(sx, sy);
   const ti = tileIndex(tx, ty);
   if (si === ti) return [[tx, ty]];
+  const ban = stepBans();
   // The straight way is the goal's distance only where every step costs at least 1; with a road
   // near (in the box of start and goal, widened by a share of the trip: a road farther off is never
   // worth the walk to it) a step may cost ROAD_COST, so the estimate shrinks to stay below the cost
@@ -292,7 +304,10 @@ export function findPath(
       bestH = h;
       best = cur;
     }
-    for (const [dx, dy, c] of NEIGHBOURS) {
+    const banned = ban[cur];
+    for (let q = 0; q < 8; q++) {
+      const [dx, dy, c] = NEIGHBOURS[q];
+      if (banned & STEP_BITS[q]) continue;
       const nx = cx + dx;
       const ny = cy + dy;
       if (!walkable(nx, ny)) continue;
@@ -357,6 +372,7 @@ export function walkWithin(
   const si = tileIndex(sx, sy);
   const ti = tileIndex(tx, ty);
   if (si === ti) return true;
+  const ban = stepBans();
   searchNo++;
   heapKeys.length = 0;
   heapVals.length = 0;
@@ -375,7 +391,10 @@ export function walkWithin(
     searchStats.expanded++;
     const cx = cur % MAP_W;
     const cy = (cur / MAP_W) | 0;
-    for (const [dx, dy, c] of NEIGHBOURS) {
+    const banned = ban[cur];
+    for (let q = 0; q < 8; q++) {
+      const [dx, dy, c] = NEIGHBOURS[q];
+      if (banned & STEP_BITS[q]) continue;
       const nx = cx + dx;
       const ny = cy + dy;
       if (!walkable(nx, ny)) continue;

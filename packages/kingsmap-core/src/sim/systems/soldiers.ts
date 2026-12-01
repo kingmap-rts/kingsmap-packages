@@ -37,9 +37,18 @@ import { HEAVY_UNITS, UNITS } from '../config/units';
 import { G } from '../state';
 import { dist, vecLen } from '../util/geometry';
 import { rand } from '../util/rng';
-import { dry, openLine, walkable } from '../world/terrain';
+import { dry, openLine } from '../world/terrain';
 import { unitsNear } from '../world/unitGrid';
 import { blowBonus, kill, melee, MELEE_PACE } from './combat';
+import {
+  crossLine,
+  laneDir,
+  laneEntry,
+  laneExit,
+  laneSpot,
+  onLanding,
+  stepOk,
+} from './bridges';
 import { hostile } from './diplomacy';
 
 /** a soldier this near where he is going stands still, tiles */
@@ -98,10 +107,24 @@ export function slotsOf(u: Unit, n: number): [number, number][] {
     out.push([u.x, u.y]);
     return out;
   }
-  if (!dry(u.x | 0, u.y | 0)) {
+  // on its way onto a bridge, the squad falls into single file on the land before the planks
+  // (KAN-154): its soldiers walk on one behind the other, nobody climbs on beside the file (one
+  // standing at a bridge's end, holding it, keeps its front)
+  const landing = u.path && u.path.length ? onLanding(u.x, u.y, hx, hy) : null;
+  if (landing || !dry(u.x | 0, u.y | 0)) {
+    // on a bridge the file runs along its planks, the way the squad faces (KAN-154): in a fight
+    // too, so nobody stands over the water beside them
+    let fx = hx;
+    let fy = hy;
+    const lane = landing || laneDir(u.x, u.y);
+    if (lane) {
+      const k = lane[0] * hx + lane[1] * hy < 0 ? -1 : 1;
+      fx = lane[0] * k;
+      fy = lane[1] * k;
+    }
     for (let i = 0; i < n; i++) {
       const a = ((n - 1) / 2 - i) * FILE_STEP;
-      out.push([u.x + hx * a, u.y + hy * a]);
+      out.push([u.x + fx * a, u.y + fy * a]);
     }
     return out;
   }
@@ -381,17 +404,17 @@ function stepTo(
   const k = d <= step ? 1 : step / d;
   const nx = s.x + dx * k;
   const ny = s.y + dy * k;
-  if (walkable(nx | 0, ny | 0)) {
+  if (stepOk(s.x, s.y, nx, ny)) {
     s.x = nx;
     s.y = ny;
     return true;
   }
-  // a wall (a mountain, the water) in the way: he slides along it
-  if (walkable(nx | 0, s.y | 0)) {
+  // a wall (a mountain, the water, a bridge's side) in the way: he slides along it
+  if (stepOk(s.x, s.y, nx, s.y)) {
     s.x = nx;
     return true;
   }
-  if (walkable(s.x | 0, ny | 0)) {
+  if (stepOk(s.x, s.y, s.x, ny)) {
     s.y = ny;
     return true;
   }
@@ -400,12 +423,56 @@ function stepTo(
 
 /** pushes s by (dx, dy) if he stays on ground troops can stand on */
 function shove(s: Soldier, dx: number, dy: number) {
+  // on a bridge only along its planks: nobody is pushed off it (KAN-154)
+  const lane = laneDir(s.x, s.y);
+  if (lane) {
+    const k = dx * lane[0] + dy * lane[1];
+    dx = lane[0] * k;
+    dy = lane[1] * k;
+  }
   const nx = s.x + dx;
   const ny = s.y + dy;
-  if (walkable(nx | 0, ny | 0)) {
+  if (stepOk(s.x, s.y, nx, ny)) {
     s.x = nx;
     s.y = ny;
   }
+}
+
+/** how many soldiers of a squad in single file on a bridge cross blades at once (KAN-154) */
+const HEADS = 1;
+
+/**
+ * The soldiers of u (in single file on a bridge) who may fight, as bits of their places: the HEADS
+ * whose places stand nearest the nearest foe squad (the head of the file facing it)
+ */
+function headsOf(u: Unit, list: Unit[], spots: [number, number][]) {
+  let fx = 0;
+  let fy = 0;
+  let fd = Infinity;
+  for (const e of list) {
+    if (e.dead) continue;
+    const d = dist(u.x, u.y, e.x, e.y);
+    if (d < fd) {
+      fd = d;
+      fx = e.x;
+      fy = e.y;
+    }
+  }
+  let bits = 0;
+  for (let h = 0; h < HEADS; h++) {
+    let best = -1;
+    let bd = Infinity;
+    for (let i = 0; i < spots.length; i++) {
+      if (bits & (1 << i)) continue;
+      const d = dist(spots[i][0], spots[i][1], fx, fy);
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    }
+    if (best >= 0) bits |= 1 << best;
+  }
+  return bits;
 }
 
 /** can u's soldiers cross blades at all (a melee squad that deals blows, not on a road task) */
@@ -418,7 +485,7 @@ function engagedFoe(u: Unit): Unit | null {
   if (!t || t.dead || t.kind !== 'u' || !hostile(u.owner, t.owner)) return null;
   if (dist(u.x, u.y, t.x, t.y) > UNITS[u.type].range + ENGAGE) return null;
   // (no blades cross the water: a foe across a river is not in the fight)
-  if (!openLine(u.x, u.y, t.x, t.y)) return null;
+  if (!crossLine(u.x, u.y, t.x, t.y)) return null;
   return t;
 }
 
@@ -504,7 +571,7 @@ export function stepSoldiers(dt: number) {
       if (e === t || e.dead || e.kind !== 'u' || !hostile(u.owner, e.owner))
         continue;
       if (dist(u.x, u.y, e.x, e.y) > UNITS[u.type].range + ENGAGE) continue;
-      if (!openLine(u.x, u.y, e.x, e.y)) continue;
+      if (!crossLine(u.x, u.y, e.x, e.y)) continue;
       soldiersOf(e);
       list.push(e);
     }
@@ -535,6 +602,12 @@ export function stepSoldiers(dt: number) {
     const step =
       UNITS[u.type].speed * (u.supplied ? 1 : 0.75) * SOLDIER_PACE * dt;
     const list = foesOf.get(u);
+    // a squad in single file on a bridge fights with its head alone: the rest wait behind it and
+    // step up as the one in front falls (KAN-154)
+    const heads =
+      list && sol.length > HEADS && laneDir(u.x, u.y)
+        ? headsOf(u, list, spots)
+        : -1;
     for (let i = 0; i < sol.length; i++) {
       const s = sol[i];
       const [px, py] = spots[i];
@@ -547,6 +620,14 @@ export function stepSoldiers(dt: number) {
         s.sw = -1;
         s.fu = 0;
         plan(u, s, px, py, step);
+        continue;
+      }
+      if (heads >= 0 && !(heads & (1 << i))) {
+        // (a swing already wound up still comes down)
+        if (s.sw < 0) {
+          s.fu = 0;
+          plan(u, s, px, py, step, FIGHT_SLACK);
+        }
         continue;
       }
       // winding up: he stands
@@ -594,7 +675,7 @@ export function stepSoldiers(dt: number) {
             for (const f of e.sol!) {
               if (f.hp <= 0) continue;
               const df = dist(s.x, s.y, f.x, f.y);
-              if (df < d && openLine(s.x, s.y, f.x, f.y)) {
+              if (df < d && crossLine(s.x, s.y, f.x, f.y)) {
                 d = df;
                 foe = f;
                 fu = e;
@@ -606,7 +687,7 @@ export function stepSoldiers(dt: number) {
       if (
         d <= REACH + SOLDIER_R - 0.02 &&
         s.cd <= 0 &&
-        openLine(s.x, s.y, foe.x, foe.y)
+        crossLine(s.x, s.y, foe.x, foe.y)
       ) {
         // in reach (and not across the water): the swing starts
         s.sw = G.t;
@@ -633,6 +714,17 @@ export function stepSoldiers(dt: number) {
     const s = movers[i];
     let gx = goals[i * 4];
     let gy = goals[i * 4 + 1];
+    // over a bridge's water he heads for the planks' middle line, and he climbs on or off them
+    // at an end, never across a side (KAN-154)
+    const on = laneSpot(gx, gy);
+    if (on) {
+      gx = on.x;
+      gy = on.y;
+    }
+    const way =
+      laneEntry(s.x, s.y, gx, gy) ||
+      (crossLine(s.x, s.y, gx, gy) ? null : laneExit(s.x, s.y, gx, gy));
+    if (way && openLine(s.x, s.y, way[0], way[1])) [gx, gy] = way;
     // walled off from where he is going (his squad went round a mountain or along the shore): he
     // makes for his squad's centre, the way it came; walled off from that too, he is put there
     if (!openLine(s.x, s.y, gx, gy)) {
@@ -661,7 +753,7 @@ export function stepSoldiers(dt: number) {
     if (pd > PUSH_MAX) {
       const nx = mx + ((s.x - mx) / pd) * PUSH_MAX;
       const ny = my + ((s.y - my) / pd) * PUSH_MAX;
-      if (walkable(nx | 0, ny | 0)) {
+      if (stepOk(mx, my, nx, ny)) {
         s.x = nx;
         s.y = ny;
       } else {

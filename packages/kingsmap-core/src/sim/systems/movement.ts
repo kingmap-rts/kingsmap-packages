@@ -4,7 +4,14 @@ import { MAP_H, MAP_W, Terrain } from '../config/map';
 import { ROAD_PACE } from '../config/network';
 import { UNITS } from '../config/units';
 import { G, bridgeMap, matchState, roadMap, terrainMap } from '../state';
-import { laneExit, onLane, overWater, stepsAshore } from './bridges';
+import {
+  laneEntry,
+  laneExit,
+  onLane,
+  overWater,
+  stepOk,
+  stepsAshore,
+} from './bridges';
 import { bodiesNear, bodyR, partingBlows, wayTo } from './combat';
 import {
   fieldAt,
@@ -42,12 +49,13 @@ export function moveToward(
   const ny = e.y + (dy / d) * st;
   e.ang = detAtan2(dy, dx);
   turn(e, dx / d, dy / d);
-  if (walkable(nx | 0, ny | 0)) {
+  // (never onto a bridge or off it across its side: stepOk, KAN-154)
+  if (stepOk(e.x, e.y, nx, ny)) {
     e.x = nx;
     e.y = ny;
-  } else if (walkable(nx | 0, e.y | 0)) {
+  } else if (stepOk(e.x, e.y, nx, e.y)) {
     e.x = nx;
-  } else if (walkable(e.x | 0, ny | 0)) {
+  } else if (stepOk(e.x, e.y, e.x, ny)) {
     e.y = ny;
   } else return false;
   unitMoved(e);
@@ -314,7 +322,11 @@ export function followPath(e: Unit, speed: number, dt: number) {
   // over a bridge's water, bound for a point off its own lane (its place in the ranks on the bank,
   // a waypoint beside the bridge or on another bridge where two meet): along its file to the end
   // first. Heading straight there, it would be held on the file and stand still (KAN-59)
-  const exit = !stepsAshore(e) && laneExit(e.x, e.y, tx, ty);
+  // (and onto the planks from the land: in line with them first, then on along the bridge,
+  // KAN-154)
+  const exit =
+    (!stepsAshore(e) && laneExit(e.x, e.y, tx, ty)) ||
+    laneEntry(e.x, e.y, tx, ty);
   if (exit) {
     moveToward(e, exit[0], exit[1], speed, dt);
     if (e.x !== x0 || e.y !== y0) return false;
