@@ -18,6 +18,7 @@ import { readLedger, reconcile, startLedger } from './sim/ledger';
 import { activate, matchState } from './sim/state';
 import { allied, allyIds, hostile, pactOf } from './sim/systems/diplomacy';
 import { roadPreview } from './sim/systems/network';
+import { loadMatch, saveMatch, type SavedMatch } from './sim/save';
 import { update } from './sim/update';
 import { nearestLinkedDepot } from './sim/world/entities';
 import { newGame } from './sim/world/new-game';
@@ -30,7 +31,7 @@ import type { Building, Match, Pact, World } from './sim/world/types';
 export class Game {
   readonly seed: number;
   readonly diff: Difficulty;
-  private readonly match: Match;
+  private match: Match;
 
   constructor(o: GameOptions) {
     this.seed = o.seed;
@@ -83,6 +84,32 @@ export class Game {
       update(Lockstep.TickSeconds);
       reconcile();
     }
+  }
+
+  /**
+   * A copy of the whole simulated state as it is now (KAN-106: a replay jumps back to it instead
+   * of re-simulating from the start). The game goes on unchanged; the snapshot never changes.
+   * Costs a deep copy of the world (a few MB on a long match): keep a bounded number of them.
+   */
+  snapshot(): GameSnapshot {
+    this.use();
+    return new GameSnapshot(
+      this.seed,
+      this.match.world.t,
+      saveMatch(this.match),
+    );
+  }
+
+  /**
+   * Put this game back to a snapshot of it (or of a game with the same seed and options): from
+   * here every step() and hash() is what it was after the snapshot was taken. The same snapshot
+   * can be restored any number of times. `world` is a new object afterwards: read it again.
+   */
+  restore(s: GameSnapshot): void {
+    if (s.seed !== this.seed)
+      throw new Error(`snapshot of seed ${s.seed}, game of seed ${this.seed}`);
+    this.match = loadMatch(s.data);
+    this.use();
   }
 
   /** Apply one intent of a seat. Returns why it was refused (a message key for the client to translate), else null. */
@@ -170,6 +197,19 @@ export class Game {
   private use(): void {
     activate(this.match);
   }
+}
+
+/** The saved state of a game at one moment (see Game.snapshot); opaque. */
+export class GameSnapshot {
+  /** @internal */
+  constructor(
+    /** the seed of the game it was taken from */
+    readonly seed: number,
+    /** world time it was taken at, seconds */
+    readonly t: number,
+    /** @internal */
+    readonly data: SavedMatch,
+  ) {}
 }
 
 export function createGame(o: GameOptions): Game {

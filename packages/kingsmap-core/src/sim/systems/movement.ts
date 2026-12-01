@@ -94,7 +94,7 @@ export const lookStats = { looks: 0, lines: 0, hits: 0 };
  * process never share entries, and an entry goes with its unit. Every client keeps the same cache
  * (all run the same ticks from the start), so the answers stay the same everywhere.
  */
-interface Look {
+export interface Look {
   tile: number;
   path: Tile[];
   len: number;
@@ -392,6 +392,33 @@ const RANK_SOLDIER = 0.9;
  * never share it); every client gives the same orders from the start, so every client keeps the same.
  */
 const lastGoal = new WeakMap<Unit, number>();
+
+/**
+ * What movement keeps per unit outside the world (the last group goals and the look-ahead answers:
+ * both decide what a unit does next), to save with the match (Game.snapshot, KAN-106)
+ */
+export interface MarchMemory {
+  goals: Map<Unit, number>;
+  looks: Map<Unit, Look>;
+}
+
+export function marchMemory(units: readonly Unit[]): MarchMemory {
+  const goals = new Map<Unit, number>();
+  const seen = new Map<Unit, Look>();
+  for (const u of units) {
+    const g = lastGoal.get(u);
+    if (g !== undefined) goals.set(u, g);
+    const l = looks.get(u);
+    if (l) seen.set(u, { ...l });
+  }
+  return { goals, looks: seen };
+}
+
+/** puts back what marchMemory() saved, keyed by the restored units (Game.restore) */
+export function putMarchMemory(m: MarchMemory): void {
+  for (const [u, g] of m.goals) lastGoal.set(u, g);
+  for (const [u, l] of m.looks) looks.set(u, l);
+}
 
 /** two exact places closer than this share of the room between ranks count as one */
 const CLOSE = 0.8;

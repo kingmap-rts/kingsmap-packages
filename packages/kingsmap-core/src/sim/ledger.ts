@@ -57,7 +57,7 @@ const RES = new Map(RESOURCES.map((k, i) => [k, i]));
 const NR = RESOURCES.length;
 const PER_SECOND = SEATS * NR * SLOTS;
 
-interface Ledger {
+export interface Ledger {
   /** WINDOW buckets of PER_SECOND sums */
   sums: Float64Array;
   /** the second each bucket holds (-1 = empty) */
@@ -69,6 +69,14 @@ interface Ledger {
 }
 
 const ledgers = new WeakMap<World, Ledger>();
+
+/** the ledger of a world, to save with the match (Game.snapshot); undefined when it keeps none */
+export const ledgerOf = (w: World): Ledger | undefined => ledgers.get(w);
+
+/** gives a restored world the ledger saved with it (Game.restore) */
+export function putLedger(w: World, l: Ledger): void {
+  ledgers.set(w, l);
+}
 
 /** start the ledger of the active match (Game does it unless the match is headless) */
 export function startLedger(): void {

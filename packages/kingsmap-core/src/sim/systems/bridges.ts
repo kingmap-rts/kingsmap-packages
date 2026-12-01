@@ -109,13 +109,21 @@ const LANE = 0.04;
 /** a waypoint this close to a bridge's middle line (on the land at its ends) is moved onto it */
 const CATCH = 0.9;
 
-interface Lanes {
+export interface Lanes {
   /** x0, y0, x1, y1 of every lane of the standing bridges, tiles */
   ends: number[];
   /** tile → the lanes (index into ends / 4) that pass within reach of it */
   at: Map<number, number[]>;
 }
 const lanesOf = new WeakMap<Match, Lanes>();
+
+/** the lanes indexed for a match, to save with it (Game.snapshot, KAN-106) */
+export const lanesState = (m: Match): Lanes | undefined => lanesOf.get(m);
+
+/** gives a restored match the lanes saved with it (Game.restore) */
+export function putLanes(m: Match, l: Lanes): void {
+  lanesOf.set(m, l);
+}
 
 /**
  * The lanes of the bridges as they stand (on the map now): rebuilt after every recompute of the

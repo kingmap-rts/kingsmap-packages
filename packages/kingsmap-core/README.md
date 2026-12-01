@@ -17,6 +17,9 @@ game.world.units; // read-only view for the renderer
 game.map.terrain[y * rules.MAP_W + x] === rules.Terrain.Forest;
 game.buildError(0, x, y); // why a post cannot go there (a GameMessage), or null
 game.drainNotices(); // [seat, GameMessage][] for the HUD
+
+const snap = game.snapshot(); // a deep copy of the whole state (replays: jump back, KAN-106)
+game.restore(snap); // back to it: the same hash() and the same next ticks; game.world is a new object
 ```
 
 ## No text in the core

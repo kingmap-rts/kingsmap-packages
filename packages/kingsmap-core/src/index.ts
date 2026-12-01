@@ -11,7 +11,7 @@
  *   game.step();
  *   game.hash();
  */
-export { createGame, Game } from './game';
+export { createGame, Game, GameSnapshot } from './game';
 export * as rules from './rules';
 export { toCss, toPixi, toRgbChannels } from './color';
 export { CORE_VERSION } from './version';
