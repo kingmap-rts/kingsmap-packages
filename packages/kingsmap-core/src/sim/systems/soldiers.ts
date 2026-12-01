@@ -47,6 +47,8 @@ const SETTLE = 0.04;
 /** in a fight: near enough to the spot facing his foe, and to his place in the ranks */
 const FIGHT_SETTLE = 0.12;
 const FIGHT_SLACK = 0.2;
+/** how much a soldier facing a foe gives way to a mate pressing on him (1: as much as anyone) */
+const MATE_HOLD = 0.25;
 
 const newSoldier = (k: number, x: number, y: number, hp: number): Soldier => ({
   k,
@@ -677,17 +679,14 @@ function pushBodies() {
           const ux = d > 1e-6 ? dx / d : 1;
           const uy = d > 1e-6 ? dy / d : 0;
           // between foes, one winding up a swing holds his ground and the other gives way (both
-          // give way when both swing); between mates, one facing a foe holds his ground (two
-          // fighters side by side stay as they are: nobody shakes under his mates' elbows)
-          let ga = foes ? (a.sw >= 0 ? 0 : 1) : a.fu ? 0 : 1;
-          let gb = foes ? (b.sw >= 0 ? 0 : 1) : b.fu ? 0 : 1;
-          if (!ga && !gb) {
-            if (!foes) continue;
-            ga = gb = 1;
-          }
+          // give way when both swing); between mates, one facing a foe gives way only a little
+          // (bodies never stand in each other, but nobody shakes under his mates' elbows)
+          let ga = foes ? (a.sw >= 0 ? 0 : 1) : a.fu ? MATE_HOLD : 1;
+          let gb = foes ? (b.sw >= 0 ? 0 : 1) : b.fu ? MATE_HOLD : 1;
+          if (!ga && !gb) ga = gb = 1;
           const push = ((gap - d) / (ga + gb)) * PUSH_SOFT;
-          if (ga) shove(a, -ux * push, -uy * push);
-          if (gb) shove(b, ux * push, uy * push);
+          if (ga) shove(a, -ux * push * ga, -uy * push * ga);
+          if (gb) shove(b, ux * push * gb, uy * push * gb);
         }
       }
   }

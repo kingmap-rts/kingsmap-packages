@@ -103,9 +103,14 @@ export function standing(game: Game, u: Unit) {
   return Math.hypot(t.x - u.x, t.y - u.y) <= touch(u, t) + 0.25;
 }
 
-/** u stands within striking reach of a live unit foe it targets */
+/**
+ * u stands within striking reach of a live unit foe it targets, or (soldier-level melee, core 0.32)
+ * one of its soldiers is swinging at a foe soldier
+ */
 export function engaged(game: Game, u: Unit) {
-  if (u.dead || !u.tgt) return false;
+  if (u.dead) return false;
+  if (u.sol?.some(s => s.sw >= 0)) return true;
+  if (!u.tgt) return false;
   const t = game.world.byId.get(u.tgt);
   if (!t || t.dead || t.kind !== 'u') return false;
   return Math.hypot(t.x - u.x, t.y - u.y) <= UNITS[u.type].range;

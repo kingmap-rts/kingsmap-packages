@@ -5,7 +5,7 @@
  */
 
 /** a soldier's body: a circle of this radius (his hitbox) */
-export const SOLDIER_R = 0.3;
+export const SOLDIER_R = 0.32;
 
 /**
  * how far a blade reaches past its wielder's own body: a swing lands when, as it comes down, the
@@ -14,7 +14,7 @@ export const SOLDIER_R = 0.3;
 export const REACH = 0.5;
 
 /** a soldier in a fight steps up to his foe until their centres are this far apart */
-export const STAND = 0.62;
+export const STAND = 0.68;
 
 /** a swing comes down this long after it starts (he winds up meanwhile and stands still) */
 export const WIND = 0.3;
@@ -35,7 +35,7 @@ export const SNAP = 8;
 export const BODY_GAP = 2 * SOLDIER_R;
 
 /** soldiers of one squad keep at least this far apart */
-export const MATE_GAP = 0.36;
+export const MATE_GAP = 0.4;
 
 /** a squad starts crossing blades with a foe squad whose centre is within its range plus this */
 export const ENGAGE = 0.6;
