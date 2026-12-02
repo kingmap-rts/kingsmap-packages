@@ -276,7 +276,11 @@ export function followPath(e: Unit, speed: number, dt: number) {
         return false;
       }
     }
-    // walled off from its next point: the way again from here
+    // walled off from its next point: the way again from here (once a WALLED_AGAIN at most: one
+    // wedged in a jam stays walled off tick after tick, and a search a tick for each was a freeze)
+    const w = walledAt.get(e);
+    if (w !== undefined && G.t - w < WALLED_AGAIN) return false;
+    walledAt.set(e, G.t);
     const [gx, gy] = p[p.length - 1];
     e.path = findPath(e.x, e.y, gx, gy);
     return !e.path || !e.path.length;
@@ -397,12 +401,14 @@ export interface MarchMemory {
   goals: Map<Unit, number>;
   progress: Map<Unit, Progress>;
   relook: Map<Unit, number>;
+  walled: Map<Unit, number>;
 }
 
 export function marchMemory(units: readonly Unit[]): MarchMemory {
   const goals = new Map<Unit, number>();
   const progress = new Map<Unit, Progress>();
   const relook = new Map<Unit, number>();
+  const walled = new Map<Unit, number>();
   for (const u of units) {
     const g = lastGoal.get(u);
     if (g !== undefined) goals.set(u, g);
@@ -410,8 +416,10 @@ export function marchMemory(units: readonly Unit[]): MarchMemory {
     if (q) progress.set(u, { ...q });
     const r = relookAt.get(u);
     if (r !== undefined) relook.set(u, r);
+    const w = walledAt.get(u);
+    if (w !== undefined) walled.set(u, w);
   }
-  return { goals, progress, relook };
+  return { goals, progress, relook, walled };
 }
 
 /** puts back what marchMemory() saved, keyed by the restored units (Game.restore) */
@@ -419,7 +427,14 @@ export function putMarchMemory(m: MarchMemory): void {
   for (const [u, g] of m.goals) lastGoal.set(u, g);
   for (const [u, q] of m.progress ?? []) progressOf.set(u, { ...q });
   for (const [u, r] of m.relook ?? []) relookAt.set(u, r);
+  for (const [u, w] of m.walled ?? []) walledAt.set(u, w);
 }
+
+/** when each unit last looked for its way again, walled off from its next point (followPath);
+ * kept outside the world like lastGoal (and saved with it) */
+const walledAt = new WeakMap<Unit, number>();
+/** a unit walled off from its next point looks for its way again at most this often, s */
+const WALLED_AGAIN = 1;
 
 /**
  * Units that look for their way again soon, and when (KAN-169): a bridge on their way fell (they
