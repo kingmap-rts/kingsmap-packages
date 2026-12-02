@@ -26,6 +26,7 @@ import {
   buildingAcross,
   buildingAt,
   footprint,
+  footprintsRev,
   gateMouths,
 } from '../world/footprints';
 
@@ -127,6 +128,58 @@ function room(n: number) {
 const going = (m: NavMesh, x: number, y: number) =>
   forestAt(x, y) ? FOREST_COST : 1;
 
+/** per portal of the mesh: 0 not looked at, 1 open, 2 shut by buildings (for footprintsRev `shutRev`) */
+let shutOf: Uint8Array | null = null;
+let shutMesh: NavMesh | null = null;
+let shutRev = -1;
+
+/** the footprints' revision at the start of the search going on (looked up once a search) */
+let searchRev = -1;
+
+/** the open stretch a portal needs between buildings for a body to pass, tiles */
+const PORTAL_ROOM = 0.1;
+
+/**
+ * Is the portal k of the mesh shut by buildings (KAN-169): the mesh knows the land, not the posts,
+ * so a footprint (with a body's room, its gates open) may close the gap a portal spans, between a
+ * post and the shore, say. Shut when no stretch of PORTAL_ROOM along it is walkable. Kept until the
+ * footprints change.
+ */
+function portalShut(m: NavMesh, k: number): boolean {
+  if (shutMesh !== m || shutRev !== searchRev || !shutOf) {
+    const rev = searchRev;
+    shutOf = new Uint8Array(m.adjN.length);
+    shutMesh = m;
+    shutRev = rev;
+  }
+  if (shutOf[k]) return shutOf[k] === 2;
+  const x0 = m.adjP[k * 4];
+  const y0 = m.adjP[k * 4 + 1];
+  const x1 = m.adjP[k * 4 + 2];
+  const y1 = m.adjP[k * 4 + 3];
+  const len = Math.sqrt(sq(x1 - x0) + sq(y1 - y0));
+  // a portal no building comes near is open at once
+  const mx = (x0 + x1) / 2;
+  const my = (y0 + y1) / 2;
+  if (!buildingAt(mx, my, len / 2 + BODY + 0.05)) {
+    shutOf[k] = 1;
+    return false;
+  }
+  const n = Math.max(2, Math.ceil(len / 0.05));
+  let run = 0;
+  let open = false;
+  for (let s = 0; s <= n && !open; s++) {
+    const x = x0 + ((x1 - x0) * s) / n;
+    const y = y0 + ((y1 - y0) * s) / n;
+    if (walkable(x, y)) {
+      run += len / n;
+      if (run >= PORTAL_ROOM || len < PORTAL_ROOM) open = true;
+    } else run = 0;
+  }
+  shutOf[k] = open ? 1 : 2;
+  return !open;
+}
+
 /**
  * calls f(neighbour, cost, ex, ey) for every way out of node i entered at (x, y): to a neighbouring
  * piece through the middle of the portal between them (ex, ey: that middle), to a road node in the
@@ -144,6 +197,7 @@ function eachNext(
 ) {
   if (i < m.n) {
     for (let k = m.adjAt[i]; k < m.adjAt[i + 1]; k++) {
+      if (portalShut(m, k)) continue;
       const j = m.adjN[k];
       const mx = (m.adjP[k * 4] + m.adjP[k * 4 + 2]) / 2;
       const my = (m.adjP[k * 4 + 1] + m.adjP[k * 4 + 3]) / 2;
@@ -285,6 +339,7 @@ function search(
   guide: number,
 ): Search | null {
   const m = navOf(terrainMap);
+  searchRev = footprintsRev();
   const w = ways();
   const total = m.n + w.x.length;
   room(total);
@@ -563,6 +618,18 @@ function pointsOf(
   return skirt(clean, sr.sx, sr.sy);
 }
 
+/** turns round a rim, nearest first: cos and sin of 0, ±30°, ±60° … 180° (no trigonometry) */
+const RIM_TURNS: readonly (readonly [number, number])[] = (() => {
+  const c = [1, 0.8660254037844386, 0.5, 0, -0.5, -0.8660254037844386, -1];
+  const s = [0, 0.5, 0.8660254037844386, 1, 0.8660254037844386, 0.5, 0];
+  const out: [number, number][] = [[1, 0]];
+  for (let k = 1; k < 7; k++) {
+    out.push([c[k], s[k]]);
+    if (k < 6) out.push([c[k], -s[k]]);
+  }
+  return out;
+})();
+
 /** a way passes a building's footprint this far out from its rim at least, tiles (BODY plus a hair) */
 const SKIRT = BODY + 0.15;
 /** detour points stand this much farther out than SKIRT asks (a chord, not the arc) */
@@ -672,9 +739,25 @@ function skirt(pts: Tile[], sx: number, sy: number): Tile[] {
       dy = fy - b.y;
       l = Math.sqrt(dx * dx + dy * dy) || 1;
     }
-    const r = (footprint(b) + SKIRT) * 1.05;
-    const p: Tile = [b.x + (dx / l) * r, b.y + (dy / l) * r];
-    if (walkable(p[0], p[1])) out[i] = p;
+    // onto its rim, toward where the way comes from; round the rim to the nearest free spot when
+    // that one is not (the shore there), the point left out when none is
+    const ux = dx / l;
+    const uy = dy / l;
+    let moved = false;
+    for (const r of [(footprint(b) + SKIRT) * 1.05, footprint(b) + BODY + 0.08])
+      for (const [c, s] of RIM_TURNS) {
+        if (moved) break;
+        const px = b.x + (ux * c - uy * s) * r;
+        const py = b.y + (ux * s + uy * c) * r;
+        if (walkable(px, py)) {
+          out[i] = [px, py];
+          moved = true;
+        }
+      }
+    if (!moved && i < out.length - 1) {
+      out.splice(i, 1);
+      i--;
+    }
   }
   let ax = sx;
   let ay = sy;
@@ -748,19 +831,24 @@ function skirt(pts: Tile[], sx: number, sy: number): Tile[] {
     }
     nx /= nl;
     ny /= nl;
-    const round = (s: number): Tile[] | null => {
+    const round = (s: number, r: number): Tile[] | null => {
       const pts2: Tile[] = [];
       for (const k of [-0.7, 0.7]) {
         const qx = nx * s + ux * k;
         const qy = ny * s + uy * k;
         const ql = Math.sqrt(qx * qx + qy * qy);
-        const p: Tile = [c.x + (qx / ql) * R, c.y + (qy / ql) * R];
+        const p: Tile = [c.x + (qx / ql) * r, c.y + (qy / ql) * r];
         if (!walkable(p[0], p[1])) return null;
         pts2.push(p);
       }
       return pts2;
     };
-    const det = round(1) ?? round(-1);
+    // on the side it passes, then the other; well clear first, then close by its rim (a narrow
+    // gap between the building and the shore), then wide
+    const tight = footprint(c) + BODY + 0.08;
+    let det: Tile[] | null = null;
+    for (const r of [R, tight, R * 1.4])
+      for (const s of [1, -1]) det ??= round(s, r);
     added++;
     if (!det) {
       ax = bx;
@@ -831,6 +919,7 @@ export function walkWithin(
   const sr = search(sx, sy, tx, ty, true, cap + 2, 0);
   if (!sr || !sr.found) return false;
   const m = navOf(terrainMap);
+  searchRev = footprintsRev();
   const w = ways();
   const p = pointsOf(m, w, sr, sr.gx, sr.gy);
   let l = 0;
@@ -873,6 +962,7 @@ export function guideField(
   floor: number,
 ): number {
   const m = navOf(terrainMap);
+  searchRev = footprintsRev();
   const w = ways();
   const total = m.n + w.x.length;
   room(total);

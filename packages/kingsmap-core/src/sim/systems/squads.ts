@@ -11,8 +11,7 @@ import {
   takeSoldiers,
 } from './soldiers';
 import { walkTo } from './movement';
-import { openLine } from '../world/terrain';
-import { findPath } from './pathfinding';
+import { findPath, inSight } from './pathfinding';
 import { dist } from '../util/geometry';
 import { addUnit } from '../world/entities';
 import { msg } from '../world/events';
@@ -224,7 +223,8 @@ const MERGE = 1.3;
 const STRAIGHT = 3;
 
 /** nothing but ground troops stand on along the straight line from (x0, y0) to (x1, y1) */
-const clearLine = openLine;
+/** a straight walk with no water, mountain or building in the way (KAN-169) */
+const clearLine = inSight;
 
 /**
  * Every tick: soldiers on their way to a squad merge on arrival. A soldier heads for where its squad

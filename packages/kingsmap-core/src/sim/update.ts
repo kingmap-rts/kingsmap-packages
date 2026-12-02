@@ -61,7 +61,7 @@ import {
   wade,
 } from './systems/movement';
 import { recomputeNetwork } from './systems/network';
-import { findPath } from './systems/pathfinding';
+import { findPath, inSight } from './systems/pathfinding';
 import { fireRainTick } from './systems/paths';
 import { repairTick } from './systems/repair';
 import { arsonTick } from './systems/sabotage';
@@ -73,7 +73,7 @@ import { goodsTotal } from './util/resources';
 import { rand } from './util/rng';
 import { centerX, centerY, isDepot } from './world/entities';
 import { msg, notify, snapshot } from './world/events';
-import { openLine, walkable } from './world/terrain';
+import { walkable } from './world/terrain';
 import {
   dropUnitGrid,
   fileUnits,
@@ -696,7 +696,7 @@ function pathAfter(u: Unit, t: Entity, tx: number, ty: number, dt: number) {
     const end = u.path && u.path.length ? u.path[u.path.length - 1] : null;
     const gone = end
       ? dist(end[0], end[1], tx, ty) > SHORT
-      : !openLine(u.x, u.y, tx, ty);
+      : !inSight(u.x, u.y, tx, ty);
     if (gone) {
       u.path = null;
       if (u.ftgt === t.id) u.ftgt = 0;

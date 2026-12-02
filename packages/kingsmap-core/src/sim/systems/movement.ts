@@ -67,9 +67,16 @@ export function moveToward(
     let s = (ux * t[0] + uy * t[1]) * st;
     // round a building's footprint at full pace, the way it leans (on its left when head on): its
     // path may have been laid before the building stood there
-    if (shutAt(nx, ny, BODY)) s = s < 0 ? -st : st;
-    const sx = e.x + t[0] * s;
-    const sy = e.y + t[1] * s;
+    const round = shutAt(nx, ny, BODY);
+    if (round) s = s < 0 ? -st : st;
+    let sx = e.x + t[0] * s;
+    let sy = e.y + t[1] * s;
+    // round a building the other way when this one is shut (the shore on that side)
+    if (round && !stepOk(e.x, e.y, sx, sy)) {
+      s = -s;
+      sx = e.x + t[0] * s;
+      sy = e.y + t[1] * s;
+    }
     if (Math.abs(s) >= 1e-6 && stepOk(e.x, e.y, sx, sy)) {
       e.x = sx;
       e.y = sy;

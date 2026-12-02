@@ -111,13 +111,43 @@ export function clearRound(b: Building) {
 /** is (x, y) in a clearing (the forest there is cut) */
 export function cleared(x: number, y: number) {
   const c = G && G.clearings;
-  if (!c) return false;
-  for (let i = 0; i < c.length; i += 3) {
+  if (!c || !c.length) return false;
+  for (const i of clearIndex(c).get(key(x, y)) ?? []) {
     const dx = x - c[i];
     const dy = y - c[i + 1];
     if (dx * dx + dy * dy < c[i + 2] * c[i + 2]) return true;
   }
   return false;
+}
+
+/** the clearings filed by the 4-tile buckets they reach (offsets into the list), per list and length */
+let clearFor: readonly number[] | null = null;
+let clearLen = -1;
+let clearFiled = new Map<number, number[]>();
+function clearIndex(c: readonly number[]) {
+  if (c === clearFor && c.length === clearLen) return clearFiled;
+  clearFiled = new Map();
+  for (let i = 0; i < c.length; i += 3) {
+    const r = c[i + 2];
+    for (
+      let y = Math.floor((c[i + 1] - r) / 4);
+      y <= Math.floor((c[i + 1] + r) / 4);
+      y++
+    )
+      for (
+        let x = Math.floor((c[i] - r) / 4);
+        x <= Math.floor((c[i] + r) / 4);
+        x++
+      ) {
+        const k = (y + 1) * 4096 + x + 1;
+        const a = clearFiled.get(k);
+        if (a) a.push(i);
+        else clearFiled.set(k, [i]);
+      }
+  }
+  clearFor = c;
+  clearLen = c.length;
+  return clearFiled;
 }
 
 /**

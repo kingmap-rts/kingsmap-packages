@@ -7,11 +7,11 @@ import { COLORS, MAP_W, SEATS } from '../config/map';
 import { UNITS } from '../config/units';
 import { G } from '../state';
 import { hostile } from './diplomacy';
-import { findPath, walkWithin } from './pathfinding';
+import { findPath, inSight, walkWithin } from './pathfinding';
 import { takeable } from './capture';
 import { taskLive } from './sabotage';
 import { dist, segmentDist, vecLen } from '../util/geometry';
-import { openLine, walkable } from '../world/terrain';
+import { walkable } from '../world/terrain';
 import { laneDir, onLineOf } from './bridges';
 import { rand } from '../util/rng';
 import { lootCarried, centerX, centerY } from '../world/entities';
@@ -137,7 +137,7 @@ function strikeAt(u: Unit, t: Entity): [number, number] {
 export function wayTo(u: Unit, t: Entity, ordered: boolean): boolean {
   if (!melee(u)) return true;
   const [tx, ty] = strikeAt(u, t);
-  if (openLine(u.x, u.y, tx, ty)) return true;
+  if (inSight(u.x, u.y, tx, ty)) return true;
   const d = dist(u.x, u.y, tx, ty);
   const cap = ordered
     ? d * ORDER_DETOUR + ORDER_SLACK
@@ -145,9 +145,10 @@ export function wayTo(u: Unit, t: Entity, ordered: boolean): boolean {
   return walkWithin(u.x, u.y, tx, ty, cap);
 }
 
-/** a melee unit u reaches t from where it stands only with no water or mountain between them */
+/** a melee unit u reaches t from where it stands only with no water, mountain or building between
+ * them (KAN-169: it walks round a post, not through it) */
 export const bladeLine = (u: Unit, t: Entity) =>
-  !melee(u) || openLine(u.x, u.y, ...strikeAt(u, t));
+  !melee(u) || inSight(u.x, u.y, ...strikeAt(u, t));
 
 /**
  * The four sides of a foe a melee unit fights from: front, left flank, right flank, rear. They are
