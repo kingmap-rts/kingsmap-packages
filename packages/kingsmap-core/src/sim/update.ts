@@ -682,6 +682,10 @@ const BODY_REACH = 0.4;
 
 /** a way that ends this far from its foe does not reach it (the foe stands across the water) */
 const SHORT = 1.5;
+/** a chaser looks for its way to the foe again this often, s */
+const REPATH = 1.5;
+/** ... plus up to this many ticks, by its id */
+const REPATH_SPREAD = 8;
 
 /**
  * u's path after its foe t at (tx, ty), found again now and then as the foe moves. A foe the path
@@ -691,7 +695,9 @@ const SHORT = 1.5;
 function pathAfter(u: Unit, t: Entity, tx: number, ty: number, dt: number) {
   u.repath -= dt;
   if (!u.path || !u.path.length || u.repath <= 0) {
-    u.repath = 1.5;
+    // (spread over the ticks by the unit's id: a squad that took up its foes together does not
+    // look again all in one tick)
+    u.repath = REPATH + (u.id % REPATH_SPREAD) * dt;
     u.path = findPath(u.x, u.y, tx, ty);
     const end = u.path && u.path.length ? u.path[u.path.length - 1] : null;
     const gone = end

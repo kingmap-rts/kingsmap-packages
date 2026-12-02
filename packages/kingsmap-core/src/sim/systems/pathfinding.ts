@@ -8,7 +8,7 @@
  */
 import type { Building, Tile } from '../world/types';
 import { ROAD_PACE } from '../config/network';
-import { terrainMap } from '../state';
+import { G, matchState, terrainMap } from '../state';
 import { sq } from '../util/geometry';
 import {
   nearestIn,
@@ -18,7 +18,14 @@ import {
   polyAt,
   type NavMesh,
 } from '../world/navmesh';
-import { laneEnds, onStrip, plankAt, STRIP } from './bridges';
+import {
+  laneEnds,
+  laneGeometry,
+  type Lanes,
+  onStrip,
+  plankAt,
+  STRIP,
+} from './bridges';
 import { ways, type Ways } from './ways';
 import { clearAt, forestAt, openLine, walkable } from '../world/terrain';
 import { BODY } from '../config/buildings';
@@ -29,6 +36,7 @@ import {
   footprintsRev,
   gateMouths,
   shutAt,
+  shutKey,
 } from '../world/footprints';
 
 /** pieces and road nodes A* expanded since the last reset (not simulation state: benchmarks read it) */
@@ -129,10 +137,125 @@ function room(n: number) {
 const going = (m: NavMesh, x: number, y: number) =>
   forestAt(x, y) ? FOREST_COST : 1;
 
-/** per portal of the mesh: 0 not looked at, 1 open, 2 shut by buildings (for footprintsRev `shutRev`) */
+/**
+ * per portal of the mesh: 0 not looked at, 1 open, 2 shut by buildings. Each answer is what the
+ * buildings standing now give: when they change (built, fallen, a road through a gate), only the
+ * portals within reach of the ones that changed are looked at again; when the bridges' lanes change
+ * (the planks count as room), all of them.
+ */
 let shutOf: Uint8Array | null = null;
 let shutMesh: NavMesh | null = null;
 let shutRev = -1;
+let shutMap = -1;
+let shutLanes: Lanes | null = null;
+/** what each building closed when the answers were last brought up to date (shutKey) */
+let shutBy = new Map<Building, string>();
+
+/** the portals of a mesh filed by the 4-tile bucket of their middle, and the longest half-portal */
+const portalBuckets = new WeakMap<
+  NavMesh,
+  { at: Map<number, number[]>; half: number }
+>();
+function bucketsOf(m: NavMesh) {
+  let b = portalBuckets.get(m);
+  if (b) return b;
+  const at = new Map<number, number[]>();
+  let half = 0;
+  for (let k = 0; k < m.adjN.length; k++) {
+    const x0 = m.adjP[k * 4];
+    const y0 = m.adjP[k * 4 + 1];
+    const x1 = m.adjP[k * 4 + 2];
+    const y1 = m.adjP[k * 4 + 3];
+    half = Math.max(half, Math.sqrt(sq(x1 - x0) + sq(y1 - y0)) / 2);
+    const key = Math.floor((y0 + y1) / 8) * 4096 + Math.floor((x0 + x1) / 8);
+    const a = at.get(key);
+    if (a) a.push(k);
+    else at.set(key, [k]);
+  }
+  b = { at, half };
+  portalBuckets.set(m, b);
+  return b;
+}
+
+/** forgets the answers of every portal a footprint of radius r at (x, y) may reach */
+function forgetNear(
+  m: NavMesh,
+  shut: Uint8Array,
+  x: number,
+  y: number,
+  r: number,
+) {
+  const { at, half } = bucketsOf(m);
+  const reach = r + BODY + PORTAL_MARGIN + 0.2;
+  const R = reach + half;
+  for (let by = Math.floor((y - R) / 4); by <= Math.floor((y + R) / 4); by++)
+    for (let bx = Math.floor((x - R) / 4); bx <= Math.floor((x + R) / 4); bx++)
+      for (const k of at.get(by * 4096 + bx) ?? []) {
+        if (!shut[k]) continue;
+        const x0 = m.adjP[k * 4];
+        const y0 = m.adjP[k * 4 + 1];
+        const x1 = m.adjP[k * 4 + 2];
+        const y1 = m.adjP[k * 4 + 3];
+        const h = Math.sqrt(sq(x1 - x0) + sq(y1 - y0)) / 2;
+        if (sq((x0 + x1) / 2 - x) + sq((y0 + y1) / 2 - y) < sq(reach + h))
+          shut[k] = 0;
+      }
+}
+
+/** the bits of the bridges' planks (lanes and landings), x0, y0, x1, y1 each, as keys */
+function plankBits(L: Lanes): Set<string> {
+  const out = new Set<string>();
+  for (const a of [L.ends, L.land ?? []])
+    for (let i = 0; i < a.length; i += 4)
+      out.add(a[i] + ',' + a[i + 1] + ',' + a[i + 2] + ',' + a[i + 3]);
+  return out;
+}
+
+/** the portals' answers brought up to date with the buildings and the lanes standing now */
+function freshPortals(m: NavMesh) {
+  const lanes = laneGeometry();
+  const now = new Map<Building, string>();
+  for (const b of G.buildings) if (!b.dead) now.set(b, shutKey(b));
+  if (shutMesh !== m || !shutOf || !shutLanes)
+    shutOf = new Uint8Array(m.adjN.length);
+  else {
+    const shut = shutOf;
+    const gone = (key: string) => {
+      const [x, y, r] = key.split(':')[0].split(',').map(Number);
+      forgetNear(m, shut, x, y, r);
+    };
+    for (const [b, key] of shutBy) if (now.get(b) !== key) gone(key);
+    for (const [b, key] of now) if (shutBy.get(b) !== key) gone(key);
+    // (the planks count as room: the portals by a bridge that rose or fell are looked at again)
+    if (shutLanes !== lanes) {
+      const was = plankBits(shutLanes);
+      const is = plankBits(lanes);
+      for (const [a, b] of [
+        [was, is],
+        [is, was],
+      ])
+        for (const k of a) {
+          if (b.has(k)) continue;
+          const [x0, y0, x1, y1] = k.split(',').map(Number);
+          const len = Math.sqrt(sq(x1 - x0) + sq(y1 - y0));
+          const n = Math.max(1, Math.ceil(len));
+          for (let i = 0; i <= n; i++)
+            forgetNear(
+              m,
+              shut,
+              x0 + ((x1 - x0) * i) / n,
+              y0 + ((y1 - y0) * i) / n,
+              STRIP + 0.5,
+            );
+        }
+    }
+  }
+  shutMesh = m;
+  shutLanes = lanes;
+  shutRev = searchRev;
+  shutMap = matchState.mapRev;
+  shutBy = now;
+}
 
 /** the footprints' revision at the start of the search going on (looked up once a search) */
 let searchRev = -1;
@@ -151,19 +274,73 @@ const roomy = (x: number, y: number) =>
       !shutAt(x, y, BODY + PORTAL_MARGIN)));
 
 /**
+ * Which ground hangs together (KAN-169): per node of the graph (the mesh's pieces, then the roads'
+ * nodes), a label shared by every node reachable from it, over the open portals, the roads and the
+ * bridges standing now. A goal on other ground than the start needs no search across all the
+ * start's land to find it out of reach. Worked out again when the footprints or the roads change.
+ */
+let compOf: Int32Array | null = null;
+let compMesh: NavMesh | null = null;
+let compWays: Ways | null = null;
+let compRev = -1;
+let compMap = -1;
+
+function comps(m: NavMesh, w: Ways): Int32Array {
+  if (
+    compOf &&
+    compMesh === m &&
+    compWays === w &&
+    compRev === searchRev &&
+    compMap === matchState.mapRev
+  )
+    return compOf;
+  const total = m.n + w.x.length;
+  const up = new Int32Array(total);
+  for (let i = 0; i < total; i++) up[i] = i;
+  const root = (i: number) => {
+    while (up[i] !== i) {
+      up[i] = up[up[i]];
+      i = up[i];
+    }
+    return i;
+  };
+  const join = (a: number, b: number) => {
+    const ra = root(a);
+    const rb = root(b);
+    if (ra !== rb) up[Math.max(ra, rb)] = Math.min(ra, rb);
+  };
+  for (let p = 0; p < m.n; p++)
+    for (let k = m.adjAt[p]; k < m.adjAt[p + 1]; k++)
+      if (!portalShut(m, k)) join(p, m.adjN[k]);
+  for (let r = 0; r < w.x.length; r++) {
+    for (const nb of w.next[r]) join(m.n + r, m.n + nb);
+    if (w.poly[r] >= 0) join(m.n + r, w.poly[r]);
+  }
+  for (let i = 0; i < total; i++) up[i] = root(i);
+  compOf = up;
+  compMesh = m;
+  compWays = w;
+  compRev = searchRev;
+  compMap = matchState.mapRev;
+  return up;
+}
+
+/**
  * Is the portal k of the mesh shut by buildings (KAN-169): the mesh knows the land, not the posts,
  * so a footprint (with a body's room, its gates open) may close the gap a portal spans, between a
  * post and the shore, say. Shut when no stretch of PORTAL_ROOM along it is walkable. Kept until the
  * footprints change.
  */
 function portalShut(m: NavMesh, k: number): boolean {
-  if (shutMesh !== m || shutRev !== searchRev || !shutOf) {
-    const rev = searchRev;
-    shutOf = new Uint8Array(m.adjN.length);
-    shutMesh = m;
-    shutRev = rev;
-  }
-  if (shutOf[k]) return shutOf[k] === 2;
+  if (
+    shutMesh !== m ||
+    shutRev !== searchRev ||
+    shutMap !== matchState.mapRev ||
+    !shutOf
+  )
+    freshPortals(m);
+  const shutOf_ = shutOf!;
+  if (shutOf_[k]) return shutOf_[k] === 2;
   const x0 = m.adjP[k * 4];
   const y0 = m.adjP[k * 4 + 1];
   const x1 = m.adjP[k * 4 + 2];
@@ -173,7 +350,7 @@ function portalShut(m: NavMesh, k: number): boolean {
   const mx = (x0 + x1) / 2;
   const my = (y0 + y1) / 2;
   if (!buildingAt(mx, my, len / 2 + BODY + 0.05)) {
-    shutOf[k] = 1;
+    shutOf_[k] = 1;
     return false;
   }
   const n = Math.max(2, Math.ceil(len / 0.05));
@@ -187,7 +364,7 @@ function portalShut(m: NavMesh, k: number): boolean {
       if (run >= PORTAL_ROOM || len < PORTAL_ROOM) open = true;
     } else run = 0;
   }
-  shutOf[k] = open ? 1 : 2;
+  shutOf_[k] = open ? 1 : 2;
   return !open;
 }
 
@@ -359,6 +536,17 @@ function search(
   if (!s || !t) return null;
   gx = t.px;
   gy = t.py;
+  // the goal on other ground: out of reach, found without a search over all the start's land. A
+  // capped search gives up; else the way goes to the point of the start's ground nearest the goal
+  const c = comps(m, w);
+  if (!s.ids.some(a => t.ids.some(b => c[a] === c[b]))) {
+    if (cap < Infinity || guide < 0) return null;
+    const near = nearestOn(m, w, c, s.ids, gx, gy);
+    if (!near) return null;
+    const to = search(sx, sy, near[0], near[1], plain, cap, -1);
+    if (!to) return null;
+    return { ...to, found: false, gx, gy };
+  }
   searchNo++;
   const no = searchNo;
   heapKeys.length = 0;
@@ -371,7 +559,7 @@ function search(
   const toRoad = roads
     ? Math.min(...t.ids.map(id => (id < m.n ? w.roadDist[id] : 0)))
     : 0;
-  const base = guide && guideOk(m, w) ? fieldAtNode(guide, t.ids) : -1;
+  const base = guide > 0 && guideOk(m, w) ? fieldAtNode(guide, t.ids) : -1;
   const est = (i: number, x: number, y: number) => {
     const d = Math.sqrt(sq(x - gx) + sq(y - gy));
     let e = roads ? roadEstimate(d, i < m.n ? w.roadDist[i] : 0, toRoad) : d;
@@ -444,6 +632,48 @@ function search(
   for (let c = end; c !== -1; c = cameFrom[c]) nodes.push(c);
   nodes.reverse();
   return { found, end, nodes, sx: s.px, sy: s.py, gx, gy };
+}
+
+/**
+ * The point of the ground the nodes `from` stand on (labels c) nearest to (gx, gy): in the piece
+ * whose nearest point to it is nearest, or a road node over the water; ties to the lowest node
+ */
+function nearestOn(
+  m: NavMesh,
+  w: Ways,
+  c: Int32Array,
+  from: readonly number[],
+  gx: number,
+  gy: number,
+): Tile | null {
+  const on = new Set(from.map(a => c[a]));
+  let best: Tile | null = null;
+  let bd = Infinity;
+  for (let i = 0; i < m.n; i++) {
+    if (!on.has(c[i])) continue;
+    // (a piece whose centre lies farther than the best found plus its own reach cannot beat it)
+    const p = m.poly[i];
+    let reach = 0;
+    for (let k = 0; k < p.length; k += 2)
+      reach = Math.max(reach, sq(p[k] - m.cx[i]) + sq(p[k + 1] - m.cy[i]));
+    const dc = Math.sqrt(sq(m.cx[i] - gx) + sq(m.cy[i] - gy));
+    if (best && dc - Math.sqrt(reach) >= bd) continue;
+    const [px, py] = nearestIn(p, gx, gy);
+    const d = Math.sqrt(sq(px - gx) + sq(py - gy));
+    if (d < bd) {
+      bd = d;
+      best = [px, py];
+    }
+  }
+  for (let r = 0; r < w.x.length; r++) {
+    if (!on.has(c[m.n + r]) || w.poly[r] >= 0) continue;
+    const d = Math.sqrt(sq(w.x[r] - gx) + sq(w.y[r] - gy));
+    if (d < bd) {
+      bd = d;
+      best = [w.x[r], w.y[r]];
+    }
+  }
+  return best;
 }
 
 /** the cross product of (b - a) and (c - a): which side of a→b the point c lies */
@@ -882,7 +1112,9 @@ function skirt(pts: Tile[], sx: number, sy: number): Tile[] {
  * The way from (sx, sy) to (tx, ty) (points, tiles): the points to walk through, the last the goal
  * (or, when the goal cannot be reached, the point nearest to it that can). Null when the start or
  * the goal has no ground near, or the start already stands at the nearest point. `guide`: a group's
- * field (guideField) to steer the search.
+ * field (guideField) to steer the search. `cap`: no way dearer than this is looked for (its cost,
+ * tiles at the walking pace): a goal out of reach then costs only the ground within the cap, not
+ * every piece the start's land holds.
  */
 export function findPath(
   sx: number,
@@ -890,10 +1122,13 @@ export function findPath(
   tx: number,
   ty: number,
   guide = 0,
+  cap = Infinity,
 ): Tile[] | null {
   lastSearch = 0;
-  const sr = search(sx, sy, tx, ty, false, Infinity, guide);
+  reached = false;
+  const sr = search(sx, sy, tx, ty, false, cap, guide);
   if (!sr) return null;
+  reached = sr.found;
   const m = navOf(terrainMap);
   const w = ways();
   let gx = sr.gx;
@@ -910,6 +1145,10 @@ export function findPath(
   const p = pointsOf(m, w, sr, gx, gy);
   return p.length ? p : null;
 }
+
+/** did the last findPath reach its goal (within its cap), or only the point nearest to it */
+let reached = false;
+export const pathReached = () => reached;
 
 /**
  * Is there a walk from (sx, sy) to (tx, ty) no longer than `cap` tiles (over the land and the
@@ -962,7 +1201,8 @@ function fieldAtNode(no: number, ids: readonly number[]) {
  * places in the ranks are taken only where the target is reached by a short walk (not on the far
  * bank of a river beside it), and every unit's A* to its place uses it as an estimate. Searches
  * until every point of `need` is settled (or found out of reach), then `slack` further, and at
- * least out to `floor`. Returns the field's number (for fieldAt and findPath's `guide`); 0 when the
+ * least out to `floor`. `plain`: lengths only (a road or a forest does not change how far it is),
+ * as walkWithin measures. Returns the field's number (for fieldAt and findPath's `guide`); 0 when the
  * target has no ground near.
  */
 export function guideField(
@@ -971,6 +1211,7 @@ export function guideField(
   need: readonly (readonly [number, number])[],
   slack: number,
   floor: number,
+  plain = false,
 ): number {
   const m = navOf(terrainMap);
   searchRev = footprintsRev();
@@ -983,9 +1224,11 @@ export function guideField(
   const no = fieldNo;
   fieldOf = { m, w };
   let left = 0;
+  const c = comps(m, w);
   for (const [x, y] of need) {
     const a = anchors(m, w, x, y);
-    if (!a) continue;
+    // (a unit on other ground than the target is never reached: not waited for)
+    if (!a || !a.ids.some(i => t.ids.some(j => c[i] === c[j]))) continue;
     for (const id of a.ids)
       if (fieldNeed[id] !== no) {
         fieldNeed[id] = no;
@@ -1011,7 +1254,7 @@ export function guideField(
     searchStats.settled++;
     if (fieldNeed[cur] === no && --left === 0)
       limit = Math.max(d + slack, floor);
-    eachNext(m, w, cur, fenX[cur], fenY[cur], false, (j, c, jx, jy) => {
+    eachNext(m, w, cur, fenX[cur], fenY[cur], plain, (j, c, jx, jy) => {
       if (fieldIn[j] === no) return;
       const nd = d + c;
       if (fieldSeen[j] !== no || nd < fieldD[j]) {

@@ -24,7 +24,7 @@ import {
   NAV_R,
   waterOf,
 } from '../world/navmesh';
-import { findPath } from './pathfinding';
+import { relookSoon } from './movement';
 import { bridgeLanes } from './roads';
 import { hostile } from './diplomacy';
 
@@ -240,14 +240,22 @@ export function updateBridges() {
     const end = u.path[u.path.length - 1];
     // a chase heads for the foe (the path's end), a march for its destination
     const [gx, gy] = !u.tgt && u.dest ? u.dest : end;
-    let again = gone.size > 0 && crosses(before, gone, u.x, u.y, u.path);
-    if (!again && built)
-      again =
-        Math.abs(end[0] - gx) > 0.5 ||
-        Math.abs(end[1] - gy) > 0.5 ||
-        pathLen(u.x, u.y, u.path) >
-          Math.sqrt(sq(u.x - gx) + sq(u.y - gy)) * DETOUR + 2;
-    if (again) u.path = findPath(u.x, u.y, gx, gy);
+    // (its way crossed a fallen bridge: it looks for another soon, the units spread over the
+    // ticks, movement.ts: relookSoon)
+    if (gone.size > 0 && crosses(before, gone, u.x, u.y, u.path)) {
+      relookSoon(u, true);
+      continue;
+    }
+    if (!built) continue;
+    // a new bridge: one whose goal was out of reach or who walks far round looks again soon (it
+    // may be nearer now; movement.ts: relookSoon spreads them over the ticks)
+    if (
+      Math.abs(end[0] - gx) > 0.5 ||
+      Math.abs(end[1] - gy) > 0.5 ||
+      pathLen(u.x, u.y, u.path) >
+        Math.sqrt(sq(u.x - gx) + sq(u.y - gy)) * DETOUR + 2
+    )
+      relookSoon(u);
   }
 }
 

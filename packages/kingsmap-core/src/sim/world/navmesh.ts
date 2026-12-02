@@ -511,11 +511,38 @@ export function navOf(terrain: ArrayLike<number> & object): NavMesh {
 /** FNV-1a over the terrain codes */
 function checksum(terrain: ArrayLike<number>) {
   let h = 0x811c9dc5;
-  for (let i = 0; i < terrain.length; i++) {
+  let i = 0;
+  // (a byte array four codes at a time: every call into Game checks the map, and a renderer makes
+  // many; only ever compared with itself, so how the words are read does not matter)
+  const words = wordsOf(terrain);
+  if (words) {
+    for (let k = 0; k < words.length; k++) {
+      h ^= words[k];
+      h = Math.imul(h, 0x01000193);
+    }
+    i = words.length * 4;
+  }
+  for (; i < terrain.length; i++) {
     h ^= terrain[i];
     h = Math.imul(h, 0x01000193);
   }
   return h >>> 0;
+}
+
+/** a byte array's whole 32-bit words, as a view (kept per array), or null */
+const wordViews = new WeakMap<object, Uint32Array>();
+function wordsOf(terrain: ArrayLike<number>): Uint32Array | null {
+  if (!(terrain instanceof Uint8Array) || terrain.byteOffset % 4) return null;
+  let w = wordViews.get(terrain);
+  if (!w) {
+    w = new Uint32Array(
+      terrain.buffer,
+      terrain.byteOffset,
+      terrain.length >> 2,
+    );
+    wordViews.set(terrain, w);
+  }
+  return w;
 }
 
 /**

@@ -306,9 +306,11 @@ function measureLand(c: readonly number[]): Measured {
   m.claims = claims;
   m.clears = clears;
   // the yields of each post from its cells
+  // (a post the measure has seen may be gone, its cells counted out: after a restored snapshot its
+  // id may even be a unit's now)
   for (const [id, p] of m.post) {
-    const b = G.byId.get(id) as Building | undefined;
-    if (!b || b.dead) continue;
+    const b = G.byId.get(id);
+    if (!b || b.dead || b.kind !== 'b') continue;
     b.yld.wood += (p[3] * YIELD_FOREST + p[4] * YIELD_PLAIN) * CELL;
     b.yld.ore += p[0] * YIELD_ORE * CELL;
     b.yld.food += (p[2] * YIELD_GRAIN + p[4] * YIELD_PLAIN) * CELL;

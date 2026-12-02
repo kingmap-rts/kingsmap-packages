@@ -12,6 +12,7 @@ import { sampleField } from '../src/sim/world/field';
 import { navOf } from '../src/sim/world/navmesh';
 import { terrainChanged, walkable } from '../src/sim/world/terrain';
 import { addPost } from './support/post';
+import { relookTime } from './support/relook';
 
 const { MAP_W, ROAD_PACE } = rules;
 
@@ -268,6 +269,8 @@ describe('roads speed troops up (KAN-37)', () => {
     for (let x = 28; x <= 60; x += 8) addPost('depot', 0, x, 62);
     recomputeNetwork();
     expect(onRoad(40, 62)).toBe(true);
+    // (the marchers look again within a second, one after another)
+    relookTime(game);
     expect(roadLen(u)).toBeGreaterThan(20);
   });
 

@@ -18,6 +18,7 @@ import {
   walkable,
 } from '../src/sim/world/terrain';
 import { addPost } from './support/post';
+import { relookTime } from './support/relook';
 
 const { MAP_W, MAP_H } = rules;
 
@@ -170,7 +171,9 @@ describe('bridges (KAN-36)', () => {
     G.sab.set(linkOf(game, a!, b!).key, G.t + 1000);
     recomputeNetwork();
     for (const x of [30.5, 31.5, 32.5]) expect(walkable(x, 40.5)).toBe(false);
-    // it already looks for another way, round the river
+    // within a second it looks for another way, round the river (the walkers whose way crossed
+    // the bridge look one after another, spread over the ticks)
+    relookTime(game);
     expect(crosses(u)).toBe(false);
     expect(pathLen(u)).toBeGreaterThan(50);
     walk(game, [u], 120);
@@ -224,6 +227,7 @@ describe('bridges (KAN-36)', () => {
     addPost('depot', 0, 26, 40);
     addPost('depot', 0, 35, 40);
     recomputeNetwork();
+    relookTime(game);
     expect(crosses(u)).toBe(true);
   });
 

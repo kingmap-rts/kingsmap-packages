@@ -4,11 +4,19 @@ import type { Building, Difficulty, NewGameOptions, Player } from './types';
 import { DEFAULT_BOT_PARAMS } from '../config/ai';
 import { COLORS, SEATS } from '../config/map';
 import { DIFFICULTY } from '../config/match';
-import { G, matchState, activate, newMatch, setWorld } from '../state';
+import {
+  G,
+  matchState,
+  activate,
+  newMatch,
+  setWorld,
+  terrainMap,
+} from '../state';
 import { recomputeNetwork } from '../systems/network';
 import { rand } from '../util/rng';
 import { addBuilding, addUnit } from './entities';
 import { genMap } from './map-gen';
+import { navOf } from './navmesh';
 
 export function newStats() {
   return {
@@ -63,6 +71,8 @@ export function newGame(diff: Difficulty, opts: NewGameOptions) {
   const humans = opts.humans || { 0: '' };
   activate(newMatch(opts.seed != null ? opts.seed | 0 : 1));
   const starts = genMap(opts.map);
+  // the navmesh is laid now, while the match loads, not by the first tick's first path search
+  navOf(terrainMap);
   const Dd = DIFFICULTY[diff];
   setWorld({
     t: 0,

@@ -12,6 +12,8 @@ import { onLane, overWater } from './bridges';
 import { bodiesNear, bodyR, partingBlows, wayTo } from './combat';
 import {
   findPath,
+  pathReached,
+  fieldAt,
   guideField,
   inSight,
   lastSearch,
@@ -24,6 +26,7 @@ import {
   awayFromEdge,
   clearAt,
   onLand,
+  openLine,
   paceAt,
   stepOk,
   walkable,
@@ -188,6 +191,11 @@ function crowdAt(u: Unit, x: number, y: number) {
  * in a straight line) finds its way again from where it stands. True when the path is done.
  */
 export function followPath(e: Unit, speed: number, dt: number) {
+  const r = relookAt.get(e);
+  if (r !== undefined && G.t >= Math.abs(r)) {
+    relookAt.delete(e);
+    relook(e, r < 0);
+  }
   const p = e.path;
   if (!p || !p.length) return true;
   while (p.length > 1) {
@@ -358,6 +366,9 @@ const PROBE_PLUS = 60;
  * the straight way, plus NEAR_PLUS (else it lies across water from the target) */
 const NEAR_TIMES = 1.5;
 const NEAR_PLUS = 3;
+/** a place's walk read off the near field (through the portals' middles) counts as short up to
+ * this share over its cap */
+const NEAR_LOOSE = 1.1;
 
 /** room between neighbouring squads in a marching group's ranks, tiles (a squad is 1 tile wide) */
 const RANK = 1.4;
@@ -385,24 +396,84 @@ const lastGoal = new WeakMap<Unit, number>();
 export interface MarchMemory {
   goals: Map<Unit, number>;
   progress: Map<Unit, Progress>;
+  relook: Map<Unit, number>;
 }
 
 export function marchMemory(units: readonly Unit[]): MarchMemory {
   const goals = new Map<Unit, number>();
   const progress = new Map<Unit, Progress>();
+  const relook = new Map<Unit, number>();
   for (const u of units) {
     const g = lastGoal.get(u);
     if (g !== undefined) goals.set(u, g);
     const q = progressOf.get(u);
     if (q) progress.set(u, { ...q });
+    const r = relookAt.get(u);
+    if (r !== undefined) relook.set(u, r);
   }
-  return { goals, progress };
+  return { goals, progress, relook };
 }
 
 /** puts back what marchMemory() saved, keyed by the restored units (Game.restore) */
 export function putMarchMemory(m: MarchMemory): void {
   for (const [u, g] of m.goals) lastGoal.set(u, g);
   for (const [u, q] of m.progress ?? []) progressOf.set(u, { ...q });
+  for (const [u, r] of m.relook ?? []) relookAt.set(u, r);
+}
+
+/**
+ * Units that look for their way again soon, and when (KAN-169): a bridge on their way fell (they
+ * must), or a new road by the way a unit walks or a new bridge where its goal was out of reach or
+ * far round (it may be quicker now). Spread over RELOOK_SPREAD steps of RELOOK_STEP seconds by the
+ * unit's id, so a road built or a bridge burnt by an army's march costs a few searches a tick, not
+ * all of them in one. The time is negative for a unit that must. Kept outside the world like
+ * lastGoal (and saved with it).
+ */
+const relookAt = new WeakMap<Unit, number>();
+const RELOOK_SPREAD = 10;
+const RELOOK_STEP = 0.1;
+/** a unit with no way to its goal looks for one costing at most this many times the straight
+ * distance, plus RELOOK_SLACK tiles */
+const RELOOK_DETOUR = 3;
+const RELOOK_SLACK = 30;
+
+/** u looks for its way again soon (see relookAt): `must` when its way is gone */
+export function relookSoon(u: Unit, must = false) {
+  const had = relookAt.get(u);
+  const at = G.t + 1e-6 + (u.id % RELOOK_SPREAD) * RELOOK_STEP;
+  if (had === undefined) relookAt.set(u, must ? -at : at);
+  else if (must && had > 0) relookAt.set(u, -had);
+}
+
+/**
+ * u looks for its way again (a chase to its foe, a march to its destination). One that must takes
+ * what it finds (to the point nearest its goal, when that is out of reach now). One that only may
+ * looks no dearer than the way it walks (or a fair detour when that falls short of its goal) and
+ * keeps what it finds only when it reaches the goal within that, so a goal still out of reach costs
+ * the ground round the unit, not the whole land.
+ */
+function relook(u: Unit, must: boolean) {
+  const p = u.path;
+  if (!p || !p.length) return;
+  if (!must && (u.tgt || !u.dest)) return;
+  const end = p[p.length - 1];
+  const [gx, gy] = !u.tgt && u.dest ? u.dest : end;
+  if (must) {
+    u.path = findPath(u.x, u.y, gx, gy);
+    return;
+  }
+  const far = dist(u.x, u.y, gx, gy) * RELOOK_DETOUR + RELOOK_SLACK;
+  const reaches = Math.abs(end[0] - gx) <= 0.5 && Math.abs(end[1] - gy) <= 0.5;
+  let len = 0;
+  let x = u.x;
+  let y = u.y;
+  for (const [px, py] of p) {
+    len += dist(x, y, px, py);
+    x = px;
+    y = py;
+  }
+  const q = findPath(u.x, u.y, gx, gy, 0, reaches ? len : far);
+  if (q && pathReached()) u.path = q;
 }
 
 /**
@@ -577,6 +648,8 @@ export function orderMove(
   // the places given so far
   const ends: Tile[] = [];
   const plan: { u: Unit; end: Tile; path: Tile[] | null; time: number }[] = [];
+  /** each unit's place, in the order given */
+  const placed: [Unit, Tile][] = [];
   // the group's field from the target (KAN-136). The ranks reach this far from the target: where
   // water or a mountain lies within it, a place there may be across water from the target, and the
   // field tells which. On a march round an obstacle (the probe's search expanded far more than its
@@ -592,26 +665,22 @@ export function orderMove(
     const probe = findPath(lead.x, lead.y, goal[0], goal[1]);
     guided = !!probe && lastSearch > probe.length * PROBE_TIMES + PROBE_PLUS;
   }
-  const field =
-    goal && guided
-      ? guideField(
-          goal[0],
-          goal[1],
-          units.map((u): [number, number] => [u.x, u.y]),
-          GUIDE_SLACK,
-          slotR * NEAR_TIMES + NEAR_PLUS,
-        )
-      : 0;
-  // a place reached from the target by a short walk: not on the far bank of a river beside it
-  const near = (x: number, y: number) =>
-    !goal ||
-    walkWithin(
-      goal[0],
-      goal[1],
-      x,
-      y,
-      dist(x, y, goal[0], goal[1]) * NEAR_TIMES + NEAR_PLUS,
-    );
+  // a place reached from the target by a short walk: not on the far bank of a river beside it.
+  // The walks from the target are laid out once, as far as the ranks reach (plain lengths, as
+  // walkWithin measures), and each place tried is read off them: a target by the water has every
+  // place across it tried, hundreds a unit, and a search each was a freeze
+  const nearR = slotR * NEAR_TIMES + NEAR_PLUS;
+  const nearField = goal ? guideField(goal[0], goal[1], [], 0, nearR, true) : 0;
+  const near = (x: number, y: number) => {
+    if (!goal) return true;
+    const cap = dist(x, y, goal[0], goal[1]) * NEAR_TIMES + NEAR_PLUS;
+    const f = fieldAt(nearField, x, y);
+    // (the field's walk goes through the middles of the mesh's portals: a little longer than the
+    // way pulled tight)
+    if (f >= 0 && f <= cap * NEAR_LOOSE) return true;
+    if (f >= 0 || cap <= nearR) return openLine(goal[0], goal[1], x, y);
+    return walkWithin(goal[0], goal[1], x, y, cap);
+  };
   const stand = (x: number, y: number) => dry(x, y) && near(x, y);
   // a group ordered onto its own spot: each place goes to the unit standing nearest to it, so units
   // already in their places stay put (KAN-57)
@@ -656,14 +725,28 @@ export function orderMove(
             k = i;
         u = free.splice(k, 1)[0];
       }
-      const path = findPath(u.x, u.y, end[0], end[1], guided ? field : 0);
-      plan.push({
-        u,
-        end,
-        path,
-        time: path ? pathTime(u.x, u.y, path) / UNITS[u.type].speed : 0,
-      });
+      placed.push([u, end]);
     }
+  }
+  // the group's field (made after the places: it takes the near field's room)
+  const field =
+    goal && guided
+      ? guideField(
+          goal[0],
+          goal[1],
+          units.map((u): [number, number] => [u.x, u.y]),
+          GUIDE_SLACK,
+          nearR,
+        )
+      : 0;
+  for (const [u, end] of placed) {
+    const path = findPath(u.x, u.y, end[0], end[1], guided ? field : 0);
+    plan.push({
+      u,
+      end,
+      path,
+      time: path ? pathTime(u.x, u.y, path) / UNITS[u.type].speed : 0,
+    });
   }
   // one pace for the group: the unit with the longest walk for its speed sets the time (a road
   // or a forest on its way counted in), so the ranks reach their places together. A unit behind

@@ -39,10 +39,16 @@ export interface Ways {
   rev: number;
   /** and the footprints' revision (footprintsRev): no node stands inside a building */
   fp: number;
+  /** the mesh they were built on */
+  m: object;
+  /** which points of the laid roads the footprints shut (see shutNow) */
+  shut: string;
   /** the standing roads' segments, x0, y0, x1, y1 each (tiles) */
   seg: number[];
-  /** tile → the segments passing within ROAD_HALF of it (a lookup) */
-  segAt: Map<number, number[]>;
+  /** tile → the segments passing within ROAD_HALF of it (a lookup): segIds[segFrom[t] ..
+   * segFrom[t + 1]) */
+  segFrom: Int32Array;
+  segIds: Int32Array;
   /** nodes: positions */
   x: number[];
   y: number[];
@@ -65,8 +71,13 @@ export interface Ways {
 const waysOf = new WeakMap<Match, Ways>();
 
 /** is the straight bit (x0, y0)-(x1, y1) of a road walkable all along (land or planks) */
-function walkableBit(x0: number, y0: number, x1: number, y1: number) {
-  const m = navOf(terrainMap);
+function walkableBit(
+  m: ReturnType<typeof navOf>,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+) {
   const n = Math.max(1, Math.ceil(Math.sqrt(sq(x1 - x0) + sq(y1 - y0)) / 0.1));
   for (let i = 0; i <= n; i++) {
     const x = x0 + ((x1 - x0) * i) / n;
@@ -76,22 +87,118 @@ function walkableBit(x0: number, y0: number, x1: number, y1: number) {
   return true;
 }
 
+/** per way out of a mesh piece (adjN): the straight step from its centre to the neighbour's */
+const hops = new WeakMap<object, Float64Array>();
+function hopsOf(m: ReturnType<typeof navOf>): Float64Array {
+  let h = hops.get(m);
+  if (h) return h;
+  h = new Float64Array(m.adjN.length);
+  for (let p = 0; p < m.n; p++)
+    for (let j = m.adjAt[p]; j < m.adjAt[p + 1]; j++) {
+      const q = m.adjN[j];
+      h[j] = Math.sqrt(sq(m.cx[q] - m.cx[p]) + sq(m.cy[q] - m.cy[p]));
+    }
+  hops.set(m, h);
+  return h;
+}
+
+/** a standing road laid out over the ground: what does not change while the bridges stand as they do */
+interface Laid {
+  /** its segments, x0, y0, x1, y1 each */
+  seg: number[];
+  /** (tile, segment) pairs: each segment filed under every tile within ROAD_HALF of it */
+  filed: number[];
+  /** the points along it at most NODE_STEP apart (x, y each), the first post's first */
+  pts: number[];
+  /** walkable all along from each point to the next (1) */
+  walk: Uint8Array;
+}
+
+/** the roads laid out, per link, for the mesh and the bridges' lanes they were laid on */
+const laidOf = new WeakMap<object, { m: object; by: Map<string, Laid> }>();
+
+function laidNow(m: object): Map<string, Laid> {
+  const L = laneGeometry();
+  const had = laidOf.get(L);
+  if (had && had.m === m) return had.by;
+  const by = new Map<string, Laid>();
+  laidOf.set(L, { m, by });
+  return by;
+}
+
+/** the road between the posts at (ax, ay) and (bx, by) laid out */
+function lay(
+  m: ReturnType<typeof navOf>,
+  ax0: number,
+  ay0: number,
+  bx0: number,
+  by0: number,
+): Laid {
+  const route = roadRoute(terrainMap, [ax0, ay0], [bx0, by0]);
+  const seg: number[] = [];
+  const filed: number[] = [];
+  const pts: number[] = [route[0][0], route[0][1]];
+  for (let s = 1; s < route.length; s++) {
+    const [ax, ay] = route[s - 1];
+    const [bx, by] = route[s];
+    const id = seg.length / 4;
+    seg.push(ax, ay, bx, by);
+    const len = Math.sqrt(sq(bx - ax) + sq(by - ay));
+    const k = Math.max(1, Math.ceil(len / 0.25));
+    for (let i = 0; i <= k; i++) {
+      const px = ax + ((bx - ax) * i) / k;
+      const py = ay + ((by - ay) * i) / k;
+      for (let oy = -1; oy <= 1; oy++)
+        for (let ox = -1; ox <= 1; ox++) {
+          const tx = Math.floor(px + ox * ROAD_HALF);
+          const ty = Math.floor(py + oy * ROAD_HALF);
+          if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) continue;
+          const t = ty * MAP_W + tx;
+          const n = filed.length;
+          if (n && filed[n - 2] === t && filed[n - 1] === id) continue;
+          filed.push(t, id);
+        }
+    }
+    const steps = Math.max(1, Math.ceil(len / NODE_STEP));
+    for (let i = 1; i <= steps; i++)
+      pts.push(
+        i === steps ? bx : ax + ((bx - ax) * i) / steps,
+        i === steps ? by : ay + ((by - ay) * i) / steps,
+      );
+  }
+  const walk = new Uint8Array(Math.max(0, pts.length / 2 - 1));
+  for (let i = 0; i + 1 < pts.length / 2; i++)
+    walk[i] = walkableBit(
+      m,
+      pts[i * 2],
+      pts[i * 2 + 1],
+      pts[i * 2 + 2],
+      pts[i * 2 + 3],
+    )
+      ? 1
+      : 0;
+  return { seg, filed, pts, walk };
+}
+
 function build(): Ways {
   const m = navOf(terrainMap);
   const seg: number[] = [];
-  const segAt = new Map<number, number[]>();
+  // (the (tile, segment) pairs, filed into segFrom / segIds once all are in)
+  const filed: number[] = [];
   const x: number[] = [];
   const y: number[] = [];
   const poly: number[] = [];
   const next: number[][] = [];
   const cost: number[][] = [];
-  const byPoint = new Map<string, number>();
+  // (a point already a node: by its x, then its y, as they are)
+  const byPoint = new Map<number, Map<number, number>>();
   const node = (px: number, py: number) => {
-    const key = px + ',' + py;
-    const had = byPoint.get(key);
+    let row = byPoint.get(px);
+    if (!row) byPoint.set(px, (row = new Map()));
+    const had = row.get(py);
     if (had !== undefined) return had;
     const id = x.length;
-    byPoint.set(key, id);
+    row.set(py, id);
     x.push(px);
     y.push(py);
     poly.push(polyAt(m, px, py));
@@ -101,55 +208,62 @@ function build(): Ways {
   };
   const join = (a: number, b: number) => {
     if (a === b || next[a].includes(b)) return;
-    if (!walkableBit(x[a], y[a], x[b], y[b])) return;
     const c = Math.sqrt(sq(x[a] - x[b]) + sq(y[a] - y[b])) / ROAD_PACE;
     next[a].push(b);
     cost[a].push(c);
     next[b].push(a);
     cost[b].push(c);
   };
+  const laid = laidNow(m);
+  const shut: number[] = [];
   for (const l of G.links) {
     if (!bridgeStands(l)) continue;
-    const pts = roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
+    let r = laid.get(l.key);
+    if (!r) {
+      r = lay(m, l.a.x, l.a.y, l.b.x, l.b.y);
+      laid.set(l.key, r);
+    }
+    const base = seg.length / 4;
+    for (const v of r.seg) seg.push(v);
+    for (let i = 0; i < r.filed.length; i += 2)
+      filed.push(r.filed[i], base + r.filed[i + 1]);
     // a road runs from post to post through their gates (footprints.ts: inGate); a node in a
     // footprint off the road's line (a bend) is left out
-    const off = (px: number, py: number) => shutAt(px, py, BODY);
-    let prev = off(pts[0][0], pts[0][1]) ? -1 : node(pts[0][0], pts[0][1]);
-    for (let s = 1; s < pts.length; s++) {
-      const [ax, ay] = pts[s - 1];
-      const [bx, by] = pts[s];
-      const id = seg.length / 4;
-      seg.push(ax, ay, bx, by);
-      // filed under every tile within ROAD_HALF of it
-      const len = Math.sqrt(sq(bx - ax) + sq(by - ay));
-      const k = Math.max(1, Math.ceil(len / 0.25));
-      for (let i = 0; i <= k; i++) {
-        const px = ax + ((bx - ax) * i) / k;
-        const py = ay + ((by - ay) * i) / k;
-        for (let oy = -1; oy <= 1; oy++)
-          for (let ox = -1; ox <= 1; ox++) {
-            const tx = Math.floor(px + ox * ROAD_HALF);
-            const ty = Math.floor(py + oy * ROAD_HALF);
-            if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) continue;
-            const t = ty * MAP_W + tx;
-            const a = segAt.get(t);
-            if (!a) segAt.set(t, [id]);
-            else if (a[a.length - 1] !== id) a.push(id);
-          }
+    let prev = -1;
+    shut.push(-1);
+    for (let i = 0; i < r.pts.length; i += 2) {
+      const px = r.pts[i];
+      const py = r.pts[i + 1];
+      if (shutAt(px, py, BODY)) {
+        shut.push(i / 2);
+        prev = -1;
+        continue;
       }
-      const steps = Math.max(1, Math.ceil(len / NODE_STEP));
-      for (let i = 1; i <= steps; i++) {
-        const px = i === steps ? bx : ax + ((bx - ax) * i) / steps;
-        const py = i === steps ? by : ay + ((by - ay) * i) / steps;
-        if (off(px, py)) {
-          prev = -1;
-          continue;
-        }
-        const cur = node(px, py);
-        if (prev >= 0) join(prev, cur);
-        prev = cur;
-      }
+      const cur = node(px, py);
+      if (prev >= 0 && r.walk[i / 2 - 1]) join(prev, cur);
+      prev = cur;
     }
+  }
+  // tile -> the segments filed under it, each once in a row, in the order filed
+  const segFrom = new Int32Array(MAP_W * MAP_H + 1);
+  const lastId = new Int32Array(MAP_W * MAP_H).fill(-1);
+  let nFiled = 0;
+  for (let i = 0; i < filed.length; i += 2) {
+    const t = filed[i];
+    if (lastId[t] === filed[i + 1]) continue;
+    lastId[t] = filed[i + 1];
+    segFrom[t + 1]++;
+    nFiled++;
+  }
+  for (let t = 0; t < MAP_W * MAP_H; t++) segFrom[t + 1] += segFrom[t];
+  const segIds = new Int32Array(nFiled);
+  const fill = segFrom.slice(0, MAP_W * MAP_H);
+  lastId.fill(-1);
+  for (let i = 0; i < filed.length; i += 2) {
+    const t = filed[i];
+    if (lastId[t] === filed[i + 1]) continue;
+    lastId[t] = filed[i + 1];
+    segIds[fill[t]++] = filed[i + 1];
   }
   // every bridge an edge of its own, end to end over the planks, whatever the road's route does by
   // its ends: its ends are where the lane meets the walkable ground (or its landings' land ends)
@@ -223,41 +337,47 @@ function build(): Ways {
   }
   // every piece's walk to the nearest road node (for the search's estimate)
   const roadDist = new Float64Array(m.n).fill(1e9);
+  const hop = hopsOf(m);
+  // (a binary heap of pieces by their walk so far: plain arrays, no pair made per step)
   const heap: number[] = [];
   const val: number[] = [];
   const push = (k: number, v: number) => {
+    let i = heap.length;
     heap.push(k);
     val.push(v);
-    let i = heap.length - 1;
     while (i > 0) {
       const p = (i - 1) >> 1;
-      if (val[p] <= val[i]) break;
-      [heap[p], heap[i]] = [heap[i], heap[p]];
-      [val[p], val[i]] = [val[i], val[p]];
+      if (val[p] <= v) break;
+      heap[i] = heap[p];
+      val[i] = val[p];
       i = p;
     }
+    heap[i] = k;
+    val[i] = v;
   };
+  /** takes the nearest piece off the heap into popK, popV */
+  let popK = 0;
+  let popV = 0;
   const pop = () => {
-    const k = heap[0];
-    const v = val[0];
+    popK = heap[0];
+    popV = val[0];
     const lk = heap.pop()!;
     const lv = val.pop()!;
-    if (heap.length) {
-      heap[0] = lk;
-      val[0] = lv;
-      let i = 0;
-      for (;;) {
-        const l = 2 * i + 1;
-        if (l >= heap.length) break;
-        const r = l + 1;
-        const c = r < heap.length && val[r] < val[l] ? r : l;
-        if (val[c] >= val[i]) break;
-        [heap[c], heap[i]] = [heap[i], heap[c]];
-        [val[c], val[i]] = [val[i], val[c]];
-        i = c;
-      }
+    const n = heap.length;
+    if (!n) return;
+    let i = 0;
+    for (;;) {
+      const l = 2 * i + 1;
+      if (l >= n) break;
+      const r = l + 1;
+      const c = r < n && val[r] < val[l] ? r : l;
+      if (val[c] >= lv) break;
+      heap[i] = heap[c];
+      val[i] = val[c];
+      i = c;
     }
-    return [k, v];
+    heap[i] = lk;
+    val[i] = lv;
   };
   for (const [p, ids] of [...inPoly.entries()].sort((a, b) => a[0] - b[0])) {
     let d = 1e9;
@@ -269,11 +389,13 @@ function build(): Ways {
     }
   }
   while (heap.length) {
-    const [p, d] = pop();
+    pop();
+    const p = popK;
+    const d = popV;
     if (d > roadDist[p]) continue;
     for (let j = m.adjAt[p]; j < m.adjAt[p + 1]; j++) {
       const q = m.adjN[j];
-      const nd = d + Math.sqrt(sq(m.cx[q] - m.cx[p]) + sq(m.cy[q] - m.cy[p]));
+      const nd = d + hop[j];
       if (nd < roadDist[q]) {
         roadDist[q] = nd;
         push(q, nd);
@@ -283,8 +405,11 @@ function build(): Ways {
   return {
     rev: matchState.mapRev,
     fp: footprintsRev(),
+    m,
+    shut: shut.join(),
     seg,
-    segAt,
+    segFrom,
+    segIds,
     x,
     y,
     poly,
@@ -297,10 +422,37 @@ function build(): Ways {
   };
 }
 
+/** which points of the laid roads the footprints shut now, as build() notes them */
+function shutNow(m: object): string {
+  const laid = laidNow(m);
+  const shut: number[] = [];
+  for (const l of G.links) {
+    if (!bridgeStands(l)) continue;
+    const r = laid.get(l.key);
+    if (!r) return '';
+    shut.push(-1);
+    for (let i = 0; i < r.pts.length; i += 2)
+      if (shutAt(r.pts[i], r.pts[i + 1], BODY)) shut.push(i / 2);
+  }
+  return shut.join();
+}
+
 /** the active match's roads as they stand now */
 export function ways(): Ways {
   const w = waysOf.get(matchState);
-  if (w && w.rev === matchState.mapRev && w.fp === footprintsRev()) return w;
+  const fp = footprintsRev();
+  if (w && w.rev === matchState.mapRev && w.fp === fp) return w;
+  // only the buildings changed, and none of them took a road's point or gave one back: the roads'
+  // graph stands as it was (the same nodes, the same joins)
+  if (
+    w &&
+    w.rev === matchState.mapRev &&
+    w.m === navOf(terrainMap) &&
+    shutNow(w.m) === w.shut
+  ) {
+    w.fp = fp;
+    return w;
+  }
   const nw = build();
   waysOf.set(matchState, nw);
   return nw;
@@ -311,10 +463,10 @@ export function onRoad(x: number, y: number) {
   if (!G || !G.links) return false;
   if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) return false;
   const w = ways();
-  const ids = w.segAt.get(Math.floor(y) * MAP_W + Math.floor(x));
-  if (!ids) return false;
+  const t = Math.floor(y) * MAP_W + Math.floor(x);
   const s = w.seg;
-  for (const id of ids) {
+  for (let k = w.segFrom[t]; k < w.segFrom[t + 1]; k++) {
+    const id = w.segIds[k];
     const ax = s[id * 4];
     const ay = s[id * 4 + 1];
     const dx = s[id * 4 + 2] - ax;

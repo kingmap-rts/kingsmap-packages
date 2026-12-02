@@ -11,7 +11,7 @@
 import { G, matchState, terrainMap } from '../state';
 import { sq } from '../util/geometry';
 import { bridgeStands } from './bridges';
-import { findPath } from './pathfinding';
+import { relookSoon } from './movement';
 import { roadRoute } from './roads';
 
 /** a new road this close (tiles) to the way a unit walks makes it look for a quicker one */
@@ -80,7 +80,7 @@ export function updateRoads() {
       left += d;
       [x, y] = [px, py];
     }
-    if (close && left >= SHORT)
-      u.path = findPath(u.x, u.y, u.dest[0], u.dest[1]);
+    // (soon, spread over the ticks: movement.ts, relookSoon)
+    if (close && left >= SHORT) relookSoon(u);
   }
 }

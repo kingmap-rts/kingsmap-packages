@@ -217,6 +217,10 @@ function gatesOf(b: Building): number[] {
   return g;
 }
 
+/** what of building b closes ground: its centre, footprint and gates (equal while they stay) */
+export const shutKey = (b: Building) =>
+  b.x + ',' + b.y + ',' + footprint(b) + ':' + gatesOf(b).join();
+
 /**
  * Is (x, y), inside building b's footprint, in one of its gates: on a road through it. Roads run
  * from post to post through their yards, so troops pass a post along its roads (a bridge's planks
