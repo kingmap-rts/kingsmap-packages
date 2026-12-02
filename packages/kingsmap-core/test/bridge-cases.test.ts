@@ -11,12 +11,16 @@ import { createGame, rules, type Game } from '../src/index';
 import type { Building, Link, Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
 import { addBuilding, addConvoy, addUnit } from '../src/sim/world/entities';
+import { FOOTPRINT } from '../src/sim/config/buildings';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { findPath } from '../src/sim/systems/pathfinding';
 import { bridgeLanes } from '../src/sim/systems/roads';
 import { G, terrainMap } from '../src/sim/state';
 import { STRIP } from '../src/sim/systems/bridges';
-import { onLand, terrainChanged, walkable } from '../src/sim/world/terrain';
+import { clearAt, terrainChanged, walkable } from '../src/sim/world/terrain';
+import { addPost } from './support/post';
+import { offGround } from './support/ground';
+import { NAV_R } from '../src/sim/world/navmesh';
 
 const { MAP_W, MAP_H } = rules;
 
@@ -33,8 +37,9 @@ interface Lane {
   w1: number;
 }
 
-/** off the land itself: on a bridge's planks, or in the water */
-const wet = (x: number, y: number) => !onLand(x, y);
+/** off the land itself: on a bridge's planks, or in the water (the ground's own edge: a post's
+ * footprint is land) */
+const wet = (x: number, y: number) => offGround(x, y);
 
 function lanesOf(l: { a: Building; b: Building }): Lane[] {
   const ls = bridgeLanes(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y);
@@ -108,25 +113,30 @@ function crossing(o: {
   };
   o.extra?.(set);
   terrainChanged();
-  // the posts: the nearest dry tile to the water on each bank along the way
+  // the posts: on each bank along the way, as near the water as a post may stand (its whole
+  // footprint on the land, KAN-169); on ground too narrow for that (a spit), where it is widest
   const post = (s: number): [number, number] => {
-    for (let r = o.width / 2; r < o.width / 2 + 3; r += 0.1) {
-      const x = Math.floor(cx + 0.5 + ux * r * s);
-      const y = Math.floor(cy + 0.5 + uy * r * s);
-      if (
-        terrainMap[y * MAP_W + x] === Terrain.Plain ||
-        terrainMap[y * MAP_W + x] === Terrain.Forest
-      )
-        return [x, y];
+    let best: [number, number] | null = null;
+    let bc = NAV_R;
+    for (let r = o.width / 2; r < o.width / 2 + 3; r += 0.05) {
+      const x = cx + 0.5 + ux * r * s;
+      const y = cy + 0.5 + uy * r * s;
+      const c = clearAt(x, y);
+      if (c >= FOOTPRINT.depot) return [x, y];
+      if (c > bc) {
+        bc = c;
+        best = [x, y];
+      }
     }
+    if (best) return best;
     throw new Error('no bank');
   };
   const [ax, ay] = post(-1);
   const [bx, by] = post(1);
-  W.players[0].hq.x = Math.round(ax - ux * 7);
-  W.players[0].hq.y = Math.round(ay - uy * 7);
-  W.players[1].hq.x = 110;
-  W.players[1].hq.y = 75;
+  W.players[0].hq.x = Math.round(ax - ux * 7) + 0.5;
+  W.players[0].hq.y = Math.round(ay - uy * 7) + 0.5;
+  W.players[1].hq.x = 110.5;
+  W.players[1].hq.y = 75.5;
   const a = addBuilding('depot', 0, ax, ay);
   const b = addBuilding('depot', 0, bx, by);
   recomputeNetwork();
@@ -239,8 +249,8 @@ const arrived =
 /** the way (and its back) across a bridge for a case: start before the near end, goal past the far */
 function ends(c: ReturnType<typeof crossing>, back = 3, on = 3) {
   const { a, b, ux, uy } = c;
-  const from = dryNear(a.x + 0.5 - ux * back, a.y + 0.5 - uy * back);
-  const to = dryNear(b.x + 0.5 + ux * on, b.y + 0.5 + uy * on);
+  const from = dryNear(a.x - ux * back, a.y - uy * back);
+  const to = dryNear(b.x + ux * on, b.y + uy * on);
   return { from, to };
 }
 
@@ -302,7 +312,7 @@ describe('the user case: a diagonal bridge with a post on the shore at its end (
     ]) {
       const c = crossing({ dx: 1, dy: 1, width: 4 });
       const { to } = ends(c);
-      const from = dryNear(c.a.x + 0.5 + sx, c.a.y + 0.5 + sy);
+      const from = dryNear(c.a.x + sx, c.a.y + sy);
       const u = squad(0, from[0], from[1], 3);
       c.game.apply(0, {
         t: 'move',
@@ -337,16 +347,14 @@ describe('the case from staging: continent seed 5, a diagonal bridge to a post o
       if (b.type !== 'hq' || b.owner > 0) b.dead = true;
     for (const u of G.units) u.dead = true;
     for (const p of G.players) if (p.id > 0) p.alive = false;
-    G.players[0].hq.x = 78;
-    G.players[0].hq.y = 34;
-    addBuilding('depot', 0, 81, 28);
-    addBuilding('depot', 0, 85, 21);
+    G.players[0].hq.x = 78.5;
+    G.players[0].hq.y = 34.5;
+    const pa = addPost('depot', 0, 81, 28);
+    const pb = addPost('depot', 0, 85, 21);
     recomputeNetwork();
     game.step();
     const l = G.links.find(
-      k =>
-        (k.a.x === 81 && k.a.y === 28 && k.b.x === 85 && k.b.y === 21) ||
-        (k.b.x === 81 && k.b.y === 28 && k.a.x === 85 && k.a.y === 21),
+      k => (k.a === pa && k.b === pb) || (k.a === pb && k.b === pa),
     );
     expect(l, 'the road of the case').toBeTruthy();
     // (KAN-169: on the smooth shore the road keeps to the land round the lake's corner, which the
@@ -433,7 +441,7 @@ describe("what stands at a bridge's end does not bar it (KAN-166)", () => {
         extra: set => shape(set, 60, 40),
       });
       const { to } = ends(c, 2);
-      const from = dryNear(c.a.x + 0.5 - c.ux * 2, c.a.y + 0.5 - c.uy * 2);
+      const from = dryNear(c.a.x - c.ux * 2, c.a.y - c.uy * 2);
       const us = [squad(0, from[0], from[1], 5), squad(0, from[0], from[1], 1)];
       for (const u of us)
         c.game.apply(0, {
@@ -459,7 +467,7 @@ describe("what stands at a bridge's end does not bar it (KAN-166)", () => {
           for (let x = 50; x <= 58; x++) set(x, y, Terrain.Water);
       },
     });
-    const d = addBuilding('depot', 0, c.a.x, 32);
+    const d = addPost('depot', 0, c.a.x, 32);
     recomputeNetwork();
     c.game.step();
     const second = G.links.find(
@@ -468,7 +476,7 @@ describe("what stands at a bridge's end does not bar it (KAN-166)", () => {
     expect(second).toBeTruthy();
     const lanes = [...c.lanes, ...lanesOf(second!)];
     const { to } = ends(c);
-    const u = squad(0, d.x + 0.5, d.y + 1.5, 3);
+    const u = squad(0, d.x, d.y + 1, 3);
     c.game.apply(0, {
       t: 'move',
       ids: [u.id],
@@ -652,11 +660,11 @@ describe('fights on a slanting bridge (KAN-166)', () => {
       const hold = near ? c.a : c.b;
       const come = near ? c.b : c.a;
       const dir = near ? 1 : -1;
-      const at = dryNear(hold.x + 0.5 - c.ux * dir, hold.y + 0.5 - c.uy * dir);
+      const at = dryNear(hold.x - c.ux * dir, hold.y - c.uy * dir);
       const ours = squad(0, at[0], at[1], 5);
       ours.hx = c.ux * dir;
       ours.hy = c.uy * dir;
-      const st = dryNear(come.x + 0.5 + c.ux * dir, come.y + 0.5 + c.uy * dir);
+      const st = dryNear(come.x + c.ux * dir, come.y + c.uy * dir);
       const foe = squad(1, st[0], st[1], 5);
       c.game.apply(1, { t: 'attack', ids: [foe.id], target: ours.id });
       const r = watch(

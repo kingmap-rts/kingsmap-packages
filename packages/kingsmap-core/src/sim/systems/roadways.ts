@@ -52,11 +52,7 @@ export function updateRoads() {
   for (const l of G.links) {
     if (!now.has(l.key) || had.has(l.key)) continue;
     changed = true;
-    const pts = roadRoute(
-      terrainMap,
-      [l.a.x + 0.5, l.a.y + 0.5],
-      [l.b.x + 0.5, l.b.y + 0.5],
-    );
+    const pts = roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
     for (let i = 1; i < pts.length; i++)
       fresh.push([pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]]);
   }

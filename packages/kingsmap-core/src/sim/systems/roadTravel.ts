@@ -19,7 +19,7 @@ export function routeLength(pts: readonly RoadPt[]): number {
 
 /** the route of a link from its post a to its post b, the way the map draws the road */
 export const linkRoute = (l: Link): RoadPt[] =>
-  roadRoute(terrainMap, [l.a.x + 0.5, l.a.y + 0.5], [l.b.x + 0.5, l.b.y + 0.5]);
+  roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
 
 /** the routes turned round (from b to a), per route: never changed, like the routes themselves */
 const reversed = new WeakMap<RoadPt[], RoadPt[]>();

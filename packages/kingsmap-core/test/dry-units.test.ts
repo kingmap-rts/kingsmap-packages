@@ -7,10 +7,11 @@ import type { UnitType } from '@kingmap-rts/kingsmap-types';
 import { createGame, rules, type Game } from '../src/index';
 import type { Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { G, terrainMap } from '../src/sim/state';
 import { clearAt } from '../src/sim/world/terrain';
+import { addPost } from './support/post';
 
 const { MAP_W } = rules;
 
@@ -31,11 +32,11 @@ function plain(
   for (let y = 0; y < rules.MAP_H; y++)
     for (let x = 0; x < MAP_W; x++)
       terrainMap[y * MAP_W + x] = water(x, y) ? Terrain.Water : Terrain.Plain;
-  G.players[0].hq.x = 44;
-  G.players[0].hq.y = 40;
-  G.players[1].hq.x = 100;
-  G.players[1].hq.y = 70;
-  for (const [x, y] of posts) addBuilding('depot', 0, x, y);
+  G.players[0].hq.x = 44.5;
+  G.players[0].hq.y = 40.5;
+  G.players[1].hq.x = 100.5;
+  G.players[1].hq.y = 70.5;
+  for (const [x, y] of posts) addPost('depot', 0, x, y);
   recomputeNetwork();
   game.step();
   return game;

@@ -1,4 +1,5 @@
 /** One simulation tick: every system in a fixed order. */
+import { footprint } from './world/footprints';
 import { Color } from '@kingmap-rts/kingsmap-types';
 import type { Building, Entity, Unit } from './world/types';
 import { botTick } from './ai/bot';
@@ -234,8 +235,8 @@ export function update(dt: number) {
       b.cd -= dt;
       if (b.cd <= 0) {
         const n = b.arch || 1;
-        const cx = b.x + 0.5;
-        const cy = b.y + 0.5;
+        const cx = b.x;
+        const cy = b.y;
         let k = 0;
         for (const j of unitsNear(cx, cy, ARROW_RANGE)) {
           const u = G.units[j];
@@ -307,8 +308,8 @@ export function update(dt: number) {
       kill(c);
       continue;
     }
-    const tx = nb.x + 0.5;
-    const ty = nb.y + 0.5;
+    const tx = nb.x;
+    const ty = nb.y;
     // a caravan on a road drives the road as it runs (around the mountains) at a steady pace
     const route = convoyRoute(c, nb);
     const d = route ? routeLeft(route, c.x, c.y) : dist(c.x, c.y, tx, ty);
@@ -429,7 +430,8 @@ export function update(dt: number) {
       const tx = centerX(t);
       const ty = centerY(t);
       const d = dist(u.x, u.y, tx, ty);
-      const rr = S.range + (t.kind === 'b' ? 0.45 : 0);
+      // (a building is struck at its footprint's edge, KAN-169)
+      const rr = S.range + (t.kind === 'b' ? footprint(t) + BODY_REACH : 0);
       const ready = u.cd <= 0 && (!S.deploy || u.deployT >= deployTime(u));
       // (a unit on a road task, KAN-60, strikes from its spot and never steps after a foe)
       // (a melee unit strikes a building or a caravan only with no water between: else it walks
@@ -674,6 +676,9 @@ function strikerOf(u: Unit, not: number): Unit | null {
   }
   return best;
 }
+
+/** a unit stands this far outside a building's footprint and still strikes it, tiles */
+const BODY_REACH = 0.4;
 
 /** a way that ends this far from its foe does not reach it (the foe stands across the water) */
 const SHORT = 1.5;

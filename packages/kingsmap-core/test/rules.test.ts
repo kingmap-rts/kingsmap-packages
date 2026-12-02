@@ -4,7 +4,8 @@ import { createGame, rules } from '../src/index';
 import { onStrip } from '../src/sim/systems/bridges';
 import { sampleField } from '../src/sim/world/field';
 import { navOf } from '../src/sim/world/navmesh';
-import { onLand, walkable } from '../src/sim/world/terrain';
+import { walkable } from '../src/sim/world/terrain';
+import { offGround } from './support/ground';
 
 describe('goodsTotal', () => {
   const bag = { wood: 1, ore: 2, steel: 3, food: 4, crystal: 5 };
@@ -84,7 +85,7 @@ describe('invariants over a 15-minute bot match', () => {
         // never inside a mountain: the smooth range the map paints (KAN-169)
         if (sampleField(navOf(terrain).mountain, u.x, u.y) >= 0.5)
           expect.fail(`unit ${u.id} on a mountain`);
-        if (onStrip(u.x, u.y) && !onLand(u.x, u.y)) bridged++;
+        if (onStrip(u.x, u.y) && offGround(u.x, u.y)) bridged++;
         if (walkable(u.x, u.y)) wet.delete(u.id);
         else {
           // it wades ashore and never stays in the water for long
@@ -108,7 +109,9 @@ describe('invariants over a 15-minute bot match', () => {
         expect(G.players[u.owner].alive).toBe(true);
       }
       for (const b of G.buildings)
-        expect(dryTile(terrain[b.y * rules.MAP_W + b.x])).toBe(true);
+        expect(
+          dryTile(terrain[Math.floor(b.y) * rules.MAP_W + Math.floor(b.x)]),
+        ).toBe(true);
     }
     // troops did cross water on bridges in this match
     expect(bridged).toBeGreaterThan(0);

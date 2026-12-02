@@ -69,7 +69,7 @@ function assault(p: Player, army: Unit[]) {
     let bd = ASSAULT_R;
     for (const b of G.buildings) {
       if (b.dead || !hostile(p.id, b.owner) || !b.linked) continue;
-      let e = dist(b.x + 0.5, b.y + 0.5, u.x, u.y);
+      let e = dist(b.x, b.y, u.x, u.y);
       // the group's objective and a castle count as nearer: the back ranks of a group join the
       // attack on them instead of standing behind the front
       if (b === goal || b.type === 'hq') e *= ASSAULT_R / OBJECTIVE_R;
@@ -166,8 +166,9 @@ export function botTick(p: Player) {
       if (!base) break;
       const a = rand() * Math.PI * 2;
       const r = 5.5 + rand() * 3.4;
-      const x = Math.round(base.x + detCos(a) * r);
-      const y = Math.round(base.y + detSin(a) * r);
+      // a point, not a tile (KAN-169)
+      const x = base.x + detCos(a) * r;
+      const y = base.y + detSin(a) * r;
       if (buildCheck(p, 'depot', x, y)) continue;
       let sc = 0;
       for (let dy = -POST_RADIUS; dy <= POST_RADIUS; dy++)
@@ -176,8 +177,8 @@ export function botTick(p: Player) {
           const Y = y + dy;
           if (!inBounds(X, Y) || dx * dx + dy * dy > POST_RADIUS * POST_RADIUS)
             continue;
-          const k = tileIndex(X, Y);
-          if (ownerAt(G, X + 0.5, Y + 0.5) === -1) {
+          const k = tileIndex(Math.floor(X), Math.floor(Y));
+          if (ownerAt(G, X, Y) === -1) {
             sc += 0.08;
             if (depositMap[k] === ORE) sc += 1.5;
             else if (depositMap[k]) sc += 1.1;
@@ -282,8 +283,8 @@ export function botTick(p: Player) {
   if (!threat) {
     for (const l of G.links) {
       if (l.owner !== p.id || !l.blocked) continue;
-      const mx = (l.a.x + l.b.x) / 2 + 0.5;
-      const my_ = (l.a.y + l.b.y) / 2 + 0.5;
+      const mx = (l.a.x + l.b.x) / 2;
+      const my_ = (l.a.y + l.b.y) / 2;
       const d = dist(mx, my_, p.hq.x, p.hq.y);
       if (d < td) {
         td = d;
@@ -295,9 +296,7 @@ export function botTick(p: Player) {
   if (threat) {
     const near = idle.filter(u => dist(u.x, u.y, threat.x, threat.y) < 24);
     // the ones already standing round the threat stay where they are (KAN-57)
-    const def = near.filter(
-      u => !standsAt(u, threat.x | 0, threat.y | 0, near.length),
-    );
+    const def = near.filter(u => !standsAt(u, threat.x, threat.y, near.length));
     for (const u of near)
       if (!def.includes(u)) {
         u.job = 'def';
@@ -318,7 +317,7 @@ export function botTick(p: Player) {
     if (wagonLoad(w) < 15) {
       const h = nearestLinkedDepot(p.id, w.x, w.y);
       if (h) {
-        orderMove([w], h.x + 0.5, h.y + 0.5, 'move');
+        orderMove([w], h.x, h.y, 'move');
         w.job = 'reload';
         w.jobUntil = G.t + 40;
       }
@@ -330,14 +329,14 @@ export function botTick(p: Player) {
     let bd = 15;
     for (const b of my) {
       if (b.hp >= b.maxhp * 0.9) continue;
-      const d = dist(b.x + 0.5, b.y + 0.5, u.x, u.y);
+      const d = dist(b.x, b.y, u.x, u.y);
       if (d < bd) {
         bd = d;
         best = b;
       }
     }
     if (best && bd > 1.5) {
-      orderMove([u], best.x + 0.5, best.y + 1.5, 'move');
+      orderMove([u], best.x, best.y + 1, 'move');
       u.job = 'return';
       u.jobUntil = G.t + 20;
     }
@@ -363,7 +362,7 @@ export function botTick(p: Player) {
       }
     }
     if (tb) {
-      orderMove(idleInf, tb.x + 0.5, tb.y + 0.5);
+      orderMove(idleInf, tb.x, tb.y);
       for (const u of idleInf) {
         u.job = 'wave';
         u.jobUntil = G.t + 40;
@@ -376,7 +375,7 @@ export function botTick(p: Player) {
         .filter(u => u.type === 'wagon' && wagonLoad(u) >= 15)
         .slice(0, 1);
       if (wag.length) {
-        orderMove(wag, tb.x + 0.5, tb.y + 0.5, 'move');
+        orderMove(wag, tb.x, tb.y, 'move');
         for (const u of wag) {
           u.job = 'wave';
           u.jobUntil = G.t + 40;
@@ -392,7 +391,7 @@ export function botTick(p: Player) {
       if (lootCarried(u) > 0) {
         const h = nearestLinkedDepot(p.id, u.x, u.y);
         if (h) {
-          orderMove([u], h.x + 0.5, h.y + 0.5, 'move');
+          orderMove([u], h.x, h.y, 'move');
           u.job = 'return';
           u.jobUntil = G.t + 60;
         }
@@ -407,8 +406,8 @@ export function botTick(p: Player) {
         for (const l of G.links) {
           if (!hostile(p.id, l.owner) || l.blocked || !G.players[l.owner].alive)
             continue;
-          const mx = (l.a.x + l.b.x) / 2 + 0.5;
-          const my_ = (l.a.y + l.b.y) / 2 + 0.5;
+          const mx = (l.a.x + l.b.x) / 2;
+          const my_ = (l.a.y + l.b.y) / 2;
           const d =
             dist(mx, my_, u.x, u.y) *
             (Math.min(l.a.hop, l.b.hop) === 0 ? 0.35 : 1) *
@@ -420,7 +419,7 @@ export function botTick(p: Player) {
           }
         }
         if (bl && road) {
-          orderSabotage([u], road, bl[0] | 0, bl[1] | 0);
+          orderSabotage([u], road, bl[0], bl[1]);
           u.job = 'cut';
           u.jobUntil = G.t + CUT_WAIT;
           continue;
@@ -446,7 +445,7 @@ export function botTick(p: Player) {
           }
         }
         if (bt) {
-          orderMove([u], bt.x + 0.5, bt.y + 0.5, 'move');
+          orderMove([u], bt.x, bt.y, 'move');
           u.job = 'plunder';
           u.jobUntil = G.t + 30;
           continue;
@@ -461,8 +460,8 @@ export function botTick(p: Player) {
           if (!hostile(p.id, l.owner) || l.blocked || !G.players[l.owner].alive)
             continue;
           if (l.a.spec === 'fort' || l.b.spec === 'fort') continue;
-          const mx = (l.a.x + l.b.x) / 2 + 0.5;
-          const my_ = (l.a.y + l.b.y) / 2 + 0.5;
+          const mx = (l.a.x + l.b.x) / 2;
+          const my_ = (l.a.y + l.b.y) / 2;
           const d = dist(mx, my_, u.x, u.y);
           if (d < bd) {
             bd = d;
@@ -471,7 +470,7 @@ export function botTick(p: Player) {
           }
         }
         if (bl && road) {
-          orderSabotage([u], road, bl[0] | 0, bl[1] | 0);
+          orderSabotage([u], road, bl[0], bl[1]);
           u.job = 'cut';
           u.jobUntil = G.t + CUT_WAIT;
           continue;

@@ -3,10 +3,12 @@
  * map's mesh (navmesh.ts: NAV_R clear of the water, the mountains and the map's edge, measured from
  * the same smooth coast the map paints) and the planks of the standing bridges (bridges.ts).
  */
+import { BODY } from '../config/buildings';
+import { buildingAt, cleared, shutAt } from './footprints';
 import { MAP_H, MAP_W, Terrain } from '../config/map';
 import { ROAD_PACE } from '../config/network';
 import { matchState, terrainMap } from '../state';
-import { inBounds, tileIndex } from '../util/geometry';
+import { inBounds, sq, tileIndex } from '../util/geometry';
 import { sampleField } from './field';
 import {
   checkNav,
@@ -50,7 +52,24 @@ export const walkable = (x: number, y: number) =>
   y >= 0 &&
   x < MAP_W &&
   y < MAP_H &&
-  (sampleClear(nav(), x, y) >= STAND || onStrip(x, y));
+  // (a bridge's planks stay open where they start at a post: they are the way onto it)
+  (onStrip(x, y) || (sampleClear(nav(), x, y) >= STAND && !shutAt(x, y, BODY)));
+
+/**
+ * May a walker step from (x0, y0) to (x, y): onto walkable ground, or, when a push left it inside a
+ * building's footprint, outward (farther from that building's centre) over the ground, so it never
+ * stays shut in there
+ */
+export function stepOk(x0: number, y0: number, x: number, y: number) {
+  if (walkable(x, y)) return true;
+  const b = buildingAt(x0, y0, BODY);
+  if (!b) return false;
+  if (sq(x - b.x) + sq(y - b.y) <= sq(x0 - b.x) + sq(y0 - b.y)) return false;
+  if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) return false;
+  if (!onStrip(x, y) && sampleClear(nav(), x, y) < STAND) return false;
+  const o = buildingAt(x, y, BODY);
+  return !o || o === b || !shutAt(x, y, BODY);
+}
 
 /** on the ground off the bridges' planks over the water: the land itself, `r` clear of its edge */
 export const onLand = (x: number, y: number, r = 0) =>
@@ -58,12 +77,17 @@ export const onLand = (x: number, y: number, r = 0) =>
   y >= 0 &&
   x < MAP_W &&
   y < MAP_H &&
-  sampleClear(nav(), x, y) >= STAND + r;
+  sampleClear(nav(), x, y) >= STAND + r &&
+  !buildingAt(x, y, BODY + r);
+
+/** is (x, y) in the forest: its smooth field, less the clearings round the buildings (KAN-169) */
+export const forestAt = (x: number, y: number) =>
+  sampleField(forestOf(terrainMap), x, y) >= 0.5 && !cleared(x, y);
 
 /** a share of a unit's speed at the point (x, y): faster on a road, slower in a forest */
 export function paceAt(x: number, y: number) {
   if (onRoad(x, y)) return ROAD_PACE;
-  return sampleField(forestOf(terrainMap), x, y) >= 0.5 ? 0.75 : 1;
+  return forestAt(x, y) ? 0.75 : 1;
 }
 
 /**
@@ -105,6 +129,14 @@ const LINE_STEP = 0.02;
 
 /** the way away from the nearest water, mountain or map edge at (x, y): a unit vector, or null */
 export function awayFromEdge(x: number, y: number): [number, number] | null {
+  // out of a building's footprint (KAN-169)
+  const b = buildingAt(x, y, BODY + 0.15);
+  if (b) {
+    const dx = x - b.x;
+    const dy = y - b.y;
+    const l = Math.sqrt(dx * dx + dy * dy);
+    return l > 1e-9 ? [dx / l, dy / l] : [0, 1];
+  }
   const m = nav();
   const h = 0.05;
   const gx = sampleClear(m, x + h, y) - sampleClear(m, x - h, y);
@@ -119,6 +151,14 @@ export function awayFromEdge(x: number, y: number): [number, number] | null {
  * would leave the ground slides along it instead.
  */
 export function alongEdge(x: number, y: number): [number, number] | null {
+  // round a building's footprint (KAN-169)
+  const b = buildingAt(x, y, BODY + 0.15);
+  if (b) {
+    const dx = x - b.x;
+    const dy = y - b.y;
+    const l = Math.sqrt(dx * dx + dy * dy) || 1;
+    return [-dy / l, dx / l];
+  }
   const lane = laneDir(x, y);
   if (lane) return lane;
   const m = nav();

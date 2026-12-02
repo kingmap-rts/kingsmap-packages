@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createGame, rules, type Game } from '../src/index';
 import type { Building } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding } from '../src/sim/world/entities';
+
 import {
   newPostRoads,
   recomputeNetwork,
@@ -14,6 +14,7 @@ import {
 } from '../src/sim/systems/network';
 import { roadRoute } from '../src/sim/systems/roads';
 import { terrainMap } from '../src/sim/state';
+import { addPost } from './support/post';
 
 const { ROAD_LEN } = rules;
 
@@ -42,10 +43,10 @@ const linkOf = (game: Game, a: Building, b: Building) =>
 /** the castle at (20,40), a fort at (26,40), a post at (30,42), a forge at (34,40) */
 function fortPostForge() {
   const { game, h0, h1 } = emptyField();
-  const fort = addBuilding('depot', 0, 26, 40);
+  const fort = addPost('depot', 0, 26, 40);
   fort.spec = 'fort';
-  const post = addBuilding('depot', 0, 30, 42);
-  const forge = addBuilding('depot', 0, 34, 40);
+  const post = addPost('depot', 0, 30, 42);
+  const forge = addPost('depot', 0, 34, 40);
   forge.spec = 'forge';
   recomputeNetwork();
   return { game, h0, h1, fort, post, forge };
@@ -186,15 +187,15 @@ describe('the road web (KAN-54)', () => {
 describe('the road preview (KAN-56)', () => {
   it('shows the roads a post between two others gets and the straight road it takes away, changing nothing', () => {
     const { game, h0 } = emptyField();
-    const fort = addBuilding('depot', 0, 26, 40);
-    const forge = addBuilding('depot', 0, 34, 40);
+    const fort = addPost('depot', 0, 26, 40);
+    const forge = addPost('depot', 0, 34, 40);
     recomputeNetwork();
     expect(linkOf(game, fort, forge)).toBeDefined();
     const G = game.world;
     const links = G.links.length;
     const buildings = G.buildings.length;
     const res = { ...G.players[0].res };
-    const pv = game.roadPreview(0, 30, 42)!;
+    const pv = game.roadPreview(0, 30.5, 42.5)!;
     expect(pv).not.toBeNull();
     expect(pv.add.map(r => r.b).sort((a, b) => a - b)).toEqual(
       [fort.id, forge.id].sort((a, b) => a - b),
@@ -203,9 +204,7 @@ describe('the road preview (KAN-56)', () => {
       expect(r.a).toBe(-1);
       expect(r.cut).toBe(-1);
       const b = G.buildings.find(x => x.id === r.b)!;
-      expect(r.route).toEqual(
-        roadRoute(terrainMap, [30.5, 42.5], [b.x + 0.5, b.y + 0.5]),
-      );
+      expect(r.route).toEqual(roadRoute(terrainMap, [30.5, 42.5], [b.x, b.y]));
     }
     expect(pv.drop).toHaveLength(1);
     expect([pv.drop[0].a, pv.drop[0].b].sort()).toEqual(
@@ -220,9 +219,9 @@ describe('the road preview (KAN-56)', () => {
 
   it('is null where the post may not stand', () => {
     const { game } = emptyField();
-    expect(game.roadPreview(0, 21, 40)).toBeNull(); // too close to the castle
-    expect(game.roadPreview(0, 60, 40)).toBeNull(); // too far from any post
-    expect(game.roadPreview(0, 27, 40)).not.toBeNull();
+    expect(game.roadPreview(0, 21.5, 40.5)).toBeNull(); // too close to the castle
+    expect(game.roadPreview(0, 60.5, 40.5)).toBeNull(); // too far from any post
+    expect(game.roadPreview(0, 27.5, 40.5)).not.toBeNull();
   });
 
   it('marks a road that would run through hostile land (cut at once, KAN-43)', () => {
@@ -230,10 +229,10 @@ describe('the road preview (KAN-56)', () => {
     const { game, h1 } = emptyField();
     h1.x = 32;
     h1.y = 51;
-    addBuilding('depot', 1, 32, 44);
-    const a1 = addBuilding('depot', 0, 28, 40);
+    addPost('depot', 1, 32, 44);
+    const a1 = addPost('depot', 0, 28, 40);
     recomputeNetwork();
-    const pv = roadPreview(game.world.players[0], 37, 40);
+    const pv = roadPreview(game.world.players[0], 37.5, 40.5);
     const r = pv.add.find(x => x.b === a1.id);
     expect(r?.cut).toBe(1);
   });

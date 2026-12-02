@@ -7,7 +7,7 @@ import { createGame, rules, type Game } from '../src/index';
 import type { Building, Convoy } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
 import { CONVOY_SPEED } from '../src/sim/config/economy';
-import { addBuilding } from '../src/sim/world/entities';
+
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { sendCaravan } from '../src/sim/systems/logistics';
 import {
@@ -19,6 +19,7 @@ import { roadRoute, type RoadPt } from '../src/sim/systems/roads';
 import { segmentDist } from '../src/sim/util/geometry';
 import { terrainMap } from '../src/sim/state';
 import { terrainChanged } from '../src/sim/world/terrain';
+import { addPost } from './support/post';
 
 const { MAP_W } = rules;
 
@@ -36,7 +37,7 @@ function wall(): { game: Game; h0: Building; post: Building } {
   const h0 = G.players[0].hq;
   h0.x = 20;
   h0.y = 40;
-  const post = addBuilding('depot', 0, 27, 40);
+  const post = addPost('depot', 0, 27, 40);
   recomputeNetwork();
   return { game, h0, post };
 }
@@ -57,11 +58,7 @@ describe('a caravan on a road around a mountain', () => {
     const { game, h0, post } = wall();
     const G = game.world;
     expect(post.linked).toBe(true);
-    const route = roadRoute(
-      terrainMap,
-      [post.x + 0.5, post.y + 0.5],
-      [h0.x + 0.5, h0.y + 0.5],
-    );
+    const route = roadRoute(terrainMap, [post.x, post.y], [h0.x, h0.y]);
     const chord = 7;
     const len = routeLength(route);
     // the road really winds: well over the straight line between the posts
@@ -76,8 +73,8 @@ describe('a caravan on a road around a mountain', () => {
     const link = G.links.find(l => l.key === c.key)!;
     const drawn = roadRoute(
       terrainMap,
-      [link.a.x + 0.5, link.a.y + 0.5],
-      [link.b.x + 0.5, link.b.y + 0.5],
+      [link.a.x, link.a.y],
+      [link.b.x, link.b.y],
     );
     let t = 0;
     while (!c.dead && t < 60) {

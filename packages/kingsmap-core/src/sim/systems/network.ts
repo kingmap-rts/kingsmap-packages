@@ -48,10 +48,10 @@ export function linkBlocked(
   owner: number,
 ): { blocked: boolean; by: number } {
   if ((G.sab.get(linkKey(a, b)) || 0) > G.t) return { blocked: true, by: -1 };
-  const ax = a.x + 0.5;
-  const ay = a.y + 0.5;
-  const bx = b.x + 0.5;
-  const by = b.y + 0.5;
+  const ax = a.x;
+  const ay = a.y;
+  const bx = b.x;
+  const by = b.y;
   let foe = 0;
   let fr = 0;
   const fo = new Array(SEATS).fill(0);
@@ -97,8 +97,8 @@ export function makeClaims(): number[] {
     c.push(
       b.owner,
       b.id,
-      b.x + 0.5,
-      b.y + 0.5,
+      b.x,
+      b.y,
       Math.sqrt(R * R + 0.5),
       b.type === 'hq' ? 1 : 0,
     );
@@ -149,10 +149,100 @@ interface Measured {
  * Walks the lattice cells inside the claims' discs once each: every cell held by a post adds its
  * share of a tile's yield to that post (by what the cell is), and counts for the realm's land.
  */
+/** the lattice cells inside the clearings round the buildings (their forest is cut, KAN-169) */
+function clearedCells(): Uint8Array {
+  const W = FIELD_W;
+  const H = FIELD_H;
+  const out = new Uint8Array(W * H);
+  const c = G.clearings;
+  for (let i = 0; i < c.length; i += 3) {
+    const r = c[i + 2];
+    const X0 = Math.max(0, Math.floor((c[i] - r) * SUBC));
+    const X1 = Math.min(W - 1, Math.floor((c[i] + r) * SUBC));
+    const Y0 = Math.max(0, Math.floor((c[i + 1] - r) * SUBC));
+    const Y1 = Math.min(H - 1, Math.floor((c[i + 1] + r) * SUBC));
+    for (let Y = Y0; Y <= Y1; Y++)
+      for (let X = X0; X <= X1; X++)
+        if (
+          sq((X + 0.5) / SUBC - c[i]) + sq((Y + 0.5) / SUBC - c[i + 1]) <
+          r * r
+        )
+          out[Y * W + X] = 1;
+  }
+  return out;
+}
+
+/** a cell's kind with the forest in a clearing cut: plain ground there */
+const kindAt = (kinds: Uint8Array, cut: Uint8Array, k: number) =>
+  (kinds[k] & 3) === 2 && cut[k] ? (kinds[k] & ~3) | 1 : kinds[k];
+
+/**
+ * The last measure (measureLand), by what it was taken from: the claims, the clearings, the
+ * crystal tuning and the map. Most network recomputes leave the claims as they were, and the walk
+ * over the lattice is the dearest part of a tick; the same inputs give the same sums, added in the
+ * same order, so a repeat is the very same answer.
+ */
+let lastMeasure: {
+  key: string;
+  map: object;
+  out: Measured;
+  /** post id → its yields (wood, ore, food, crystal) */
+  yields: Map<number, number[]>;
+} | null = null;
+
 function measureLand(c: readonly number[]): Measured {
+  const key = c.join(',') + '|' + G.clearings.join(',') + '|' + TUNE.crystal;
+  if (
+    lastMeasure &&
+    lastMeasure.key === key &&
+    lastMeasure.map === terrainMap
+  ) {
+    for (const [id, y] of lastMeasure.yields) {
+      const b = G.byId.get(id) as Building | undefined;
+      if (!b || b.dead) continue;
+      b.yld.wood += y[0];
+      b.yld.ore += y[1];
+      b.yld.food += y[2];
+      b.yld.crystal += y[3];
+    }
+    const o = lastMeasure.out;
+    return {
+      cells: o.cells.slice(),
+      land: o.land.slice(),
+      labor: o.labor.slice(),
+    };
+  }
+  const yields = new Map<number, number[]>();
+  const out = measureFresh(c, yields);
+  for (const [id, y] of yields) {
+    const b = G.byId.get(id) as Building | undefined;
+    if (!b || b.dead) continue;
+    b.yld.wood += y[0];
+    b.yld.ore += y[1];
+    b.yld.food += y[2];
+    b.yld.crystal += y[3];
+  }
+  lastMeasure = {
+    key,
+    map: terrainMap,
+    out: {
+      cells: out.cells.slice(),
+      land: out.land.slice(),
+      labor: out.labor.slice(),
+    },
+    yields,
+  };
+  return out;
+}
+
+function measureFresh(
+  c: readonly number[],
+  yields: Map<number, number[]>,
+): Measured {
   const W = FIELD_W;
   const H = FIELD_H;
   const kinds = landCells();
+  const cut = clearedCells();
   const seen = new Uint8Array(W * H);
   const cells = new Array(SEATS).fill(0);
   const land = new Array(SEATS).fill(0);
@@ -174,7 +264,7 @@ function measureLand(c: readonly number[]): Measured {
         seen[k] = 1;
         const o = at.owner;
         cells[o]++;
-        const kind = kinds[k];
+        const kind = kindAt(kinds, cut, k);
         if (!kind) continue;
         land[o]++;
         const dep = kind >> 2;
@@ -182,14 +272,15 @@ function measureLand(c: readonly number[]): Measured {
         else if ((kind & 3) === 2) labor[o] += 0.15;
         const b = G.byId.get(at.dep) as Building | undefined;
         if (!b || b.dead) continue;
-        if (dep === ORE) b.yld.ore += YIELD_ORE * CELL;
-        else if (dep === CRYSTAL)
-          b.yld.crystal += YIELD_CRYSTAL * TUNE.crystal * CELL;
-        else if (dep === GRAIN) b.yld.food += YIELD_GRAIN * CELL;
-        else if ((kind & 3) === 2) b.yld.wood += YIELD_FOREST * CELL;
+        let yl = yields.get(b.id);
+        if (!yl) yields.set(b.id, (yl = [0, 0, 0, 0]));
+        if (dep === ORE) yl[1] += YIELD_ORE * CELL;
+        else if (dep === CRYSTAL) yl[3] += YIELD_CRYSTAL * TUNE.crystal * CELL;
+        else if (dep === GRAIN) yl[2] += YIELD_GRAIN * CELL;
+        else if ((kind & 3) === 2) yl[0] += YIELD_FOREST * CELL;
         else {
-          b.yld.wood += YIELD_PLAIN * CELL;
-          b.yld.food += YIELD_PLAIN * CELL;
+          yl[0] += YIELD_PLAIN * CELL;
+          yl[2] += YIELD_PLAIN * CELL;
         }
       }
   }
@@ -212,6 +303,7 @@ export function claimGain(seat: number, x: number, y: number) {
   const r = Math.sqrt(R * R + 0.5);
   const out = { land: 0, wood: 0, ore: 0, food: 0, crystal: 0, sites: 0, r };
   const kinds = landCells();
+  const cut = clearedCells();
   const W = FIELD_W;
   const X0 = Math.max(0, Math.floor((x - r) * SUBC));
   const X1 = Math.min(W - 1, Math.floor((x + r) * SUBC));
@@ -223,7 +315,7 @@ export function claimGain(seat: number, x: number, y: number) {
       const cy = (Y + 0.5) / SUBC;
       if (sq(cx - x) + sq(cy - y) > r * r) continue;
       if (claimAt(G.claims, cx, cy).owner >= 0) continue;
-      const kind = kinds[Y * W + X];
+      const kind = kindAt(kinds, cut, Y * W + X);
       if (!kind) continue;
       out.land += CELL;
       const dep = kind >> 2;
@@ -331,11 +423,7 @@ export function roadLandCut(
   owner: number,
   c: readonly number[] = G.claims,
 ): number {
-  return routeCut(
-    roadRoute(terrainMap, [a.x + 0.5, a.y + 0.5], [b.x + 0.5, b.y + 0.5]),
-    owner,
-    c,
-  );
+  return routeCut(roadRoute(terrainMap, [a.x, a.y], [b.x, b.y]), owner, c);
 }
 
 /** links each realm's posts from its castle along the open roads (sets linked and hop) */
@@ -382,11 +470,7 @@ function roadPossible(a: RoadPost, b: RoadPost, R: number): boolean {
   const d2 = sq(a.x - b.x) + sq(a.y - b.y);
   if (d2 > R * R) return false;
   if (ROAD_DETOUR === Infinity) return true;
-  const route = roadRoute(
-    terrainMap,
-    [a.x + 0.5, a.y + 0.5],
-    [b.x + 0.5, b.y + 0.5],
-  );
+  const route = roadRoute(terrainMap, [a.x, a.y], [b.x, b.y]);
   return routeLength(route) <= ROAD_DETOUR * Math.sqrt(d2);
 }
 
@@ -492,11 +576,7 @@ export function roadPreview(p: Player, x: number, y: number): RoadPreview {
       continue;
     }
     const b = ds[i];
-    const route = roadRoute(
-      terrainMap,
-      [x + 0.5, y + 0.5],
-      [b.x + 0.5, b.y + 0.5],
-    );
+    const route = roadRoute(terrainMap, [x, y], [b.x, b.y]);
     add.push({ a: -1, b: b.id, route, cut: routeCut(route, p.id, G.claims) });
   }
   const drop = before
@@ -611,9 +691,9 @@ export function recomputeNetwork() {
           2 +
           (hasPerk(G.players[u.owner], 'reach') ? 3 : 0);
         if (
-          Math.abs(b.x + 0.5 - u.x) <= R &&
-          Math.abs(b.y + 0.5 - u.y) <= R &&
-          dist(b.x + 0.5, b.y + 0.5, u.x, u.y) <= R
+          Math.abs(b.x - u.x) <= R &&
+          Math.abs(b.y - u.y) <= R &&
+          dist(b.x, b.y, u.x, u.y) <= R
         ) {
           s = true;
           break;

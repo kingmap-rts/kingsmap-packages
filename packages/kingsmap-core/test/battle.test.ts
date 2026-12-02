@@ -19,7 +19,6 @@ function field() {
   G.buildings = [];
   G.links = [];
   G.byId.clear();
-  G.bAt.fill(-1);
   // (no roads either: no links, and the network is never recomputed here, see step)
   for (const p of G.players) {
     p.alive = p.id < 2;

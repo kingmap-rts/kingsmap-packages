@@ -28,11 +28,12 @@ export function startGolden(o: {
     botParams: o.botParams,
   });
   return {
-    // (moves were recorded to tiles; since KAN-169 a move goes to a point: the tile's middle)
+    // (moves, builds and sabotage were recorded to tiles; since KAN-169 they go to a point: the
+    // tile's middle)
     apply: (seat, intent) =>
       void game.apply(
         seat,
-        intent.t === 'move'
+        intent.t === 'move' || intent.t === 'build' || intent.t === 'sabotage'
           ? { ...intent, x: intent.x + 0.5, y: intent.y + 0.5 }
           : intent,
       ),

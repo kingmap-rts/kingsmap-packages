@@ -28,10 +28,10 @@ export function sabotageTick(dt: number) {
       G.sabProg.delete(l.key);
       continue;
     }
-    const ax = l.a.x + 0.5;
-    const ay = l.a.y + 0.5;
-    const bx = l.b.x + 0.5;
-    const by = l.b.y + 0.5;
+    const ax = l.a.x;
+    const ay = l.a.y;
+    const bx = l.b.x;
+    const by = l.b.y;
     let raider = null;
     for (const u of G.units) {
       if (u.dead || u.type !== 'raid' || !hostile(l.owner, u.owner)) continue;
@@ -93,17 +93,7 @@ export function sabotageTick(dt: number) {
 export function guarded(l: Link) {
   for (const u of G.units) {
     if (u.dead || u.type !== 'builder' || u.owner !== l.owner) continue;
-    if (
-      segmentDist(
-        u.x,
-        u.y,
-        l.a.x + 0.5,
-        l.a.y + 0.5,
-        l.b.x + 0.5,
-        l.b.y + 0.5,
-      ) <= 1.6
-    )
-      return true;
+    if (segmentDist(u.x, u.y, l.a.x, l.a.y, l.b.x, l.b.y) <= 1.6) return true;
   }
   return false;
 }
@@ -126,10 +116,10 @@ export function arsonTick(u: Unit, dt: number) {
   for (const l of G.links) {
     // (a road that burns takes no trap; one cut only by the arsonist standing on it does, KAN-60)
     if (!hostile(u.owner, l.owner) || (G.sab.get(l.key) || 0) > G.t) continue;
-    const ax = l.a.x + 0.5;
-    const ay = l.a.y + 0.5;
-    const bx = l.b.x + 0.5;
-    const by = l.b.y + 0.5;
+    const ax = l.a.x;
+    const ay = l.a.y;
+    const bx = l.b.x;
+    const by = l.b.y;
     if (
       u.x < Math.min(ax, bx) - 1 ||
       u.x > Math.max(ax, bx) + 1 ||
@@ -182,7 +172,7 @@ export const taskKind = (u: Unit): UnitTaskKind =>
  * Wagons only go there.
  */
 export function orderSabotage(units: Unit[], l: Link, x: number, y: number) {
-  orderMove(units, x + 0.5, y + 0.5, 'move');
+  orderMove(units, x, y, 'move');
   for (const u of units)
     if (u.type !== 'wagon') u.task = { kind: taskKind(u), road: l.key };
 }

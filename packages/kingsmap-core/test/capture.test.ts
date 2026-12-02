@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { cleanIntent } from '@kingmap-rts/kingsmap-protocol';
 import { createGame, type Game } from '../src/index';
 import type { Building, Unit } from '../src/sim/world/types';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { acquireTarget } from '../src/sim/systems/combat';
 import { walkable } from '../src/sim/world/terrain';
 import {
@@ -12,6 +12,7 @@ import {
 } from '../src/sim/config/network';
 import { kill } from '../src/sim/systems/combat';
 import { canCapture } from '../src/sim/systems/capture';
+import { addPost } from './support/post';
 
 /** an open box whose post spot (x + 10, y + 5) is beyond road reach of seat 1's buildings */
 function openBox(w: number, h: number, far: Building[]): [number, number] {
@@ -40,12 +41,14 @@ function stage(type: Unit['type'] = 'inf'): {
   });
   const G = game.world;
   for (const p of G.players) if (p.id > 1) p.alive = false;
+  // no defenders: the other seats' starting troops gone (they would come to the post's aid)
+  for (const u of G.units) if (u.owner !== 0) kill(u, true);
   const [bx, by] = openBox(
     14,
     10,
     G.buildings.filter(b => b.owner === 1),
   );
-  const post = addBuilding('depot', 1, bx + 10, by + 5);
+  const post = addPost('depot', 1, bx + 10, by + 5);
   const mine: Unit[] = [];
   for (let i = 0; i < 3; i++) {
     const u = addUnit(type, 0, bx + 2, by + 4 + i);
@@ -83,19 +86,16 @@ function linkedStage(spec?: 'forge' | 'fort', types = ['inf', 'inf', 'inf']) {
     let ok = true;
     for (let k = 4; k <= 13 && ok; k++)
       for (let s = -1; s <= 1 && ok; s++)
-        ok = walkable(
-          hq.x + dx * k + dy * s + 0.5,
-          hq.y + dy * k + dx * s + 0.5,
-        );
+        ok = walkable(hq.x + dx * k + dy * s, hq.y + dy * k + dx * s);
     if (!ok) continue;
-    const post = addBuilding('depot', 1, hq.x + dx * 8, hq.y + dy * 8);
+    const post = addPost('depot', 1, hq.x + dx * 8, hq.y + dy * 8);
     if (spec) post.spec = spec;
     const mine: Unit[] = types.map((t, i) => {
       const u = addUnit(
         t as Unit['type'],
         0,
-        post.x + 0.5 + dx * 4 + dy * (i - 1) * 1.2,
-        post.y + 0.5 + dy * 4 + dx * (i - 1) * 1.2,
+        post.x + dx * 4 + dy * (i - 1) * 1.2,
+        post.y + dy * 4 + dx * (i - 1) * 1.2,
       );
       u.solo = true;
       return u;
@@ -203,7 +203,7 @@ describe('buildings are attacked only by order; linked posts are captured (KAN-4
     run(game, mine, 25);
     expect(
       // (one running at a caravan on the post's road may stand a step off)
-      mine.every(u => Math.hypot(u.x - post.x - 0.5, u.y - post.y - 0.5) < 3.5),
+      mine.every(u => Math.hypot(u.x - post.x, u.y - post.y) < 3.5),
     ).toBe(true);
     expect(post.hp).toBe(post.maxhp);
     expect(post.owner).toBe(1);
@@ -308,9 +308,9 @@ describe('raiders plunder posts, they never take them (KAN-31)', () => {
     const { game, post, mine } = stage('raid');
     post.spec = 'fort';
     standBy(game, post, mine, 30);
-    expect(
-      mine.every(u => Math.hypot(u.x - post.x - 0.5, u.y - post.y - 0.5) < 2.2),
-    ).toBe(true);
+    expect(mine.every(u => Math.hypot(u.x - post.x, u.y - post.y) < 2.2)).toBe(
+      true,
+    );
     expect(post.linked).toBe(false);
     expect(post.owner).toBe(1);
     expect(post.cap).toBe(0);

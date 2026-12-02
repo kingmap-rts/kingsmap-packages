@@ -5,10 +5,11 @@ import { cleanIntent } from '@kingmap-rts/kingsmap-protocol';
 import { createGame, type Game } from '../src/index';
 import type { Building, Link, Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { terrainMap } from '../src/sim/state';
 import { segmentDist } from '../src/sim/util/geometry';
+import { addPost } from './support/post';
 
 /** open plain, castles of seats 0 (20,40) and 1 (90,40); seat 1's road from (70,40) to (78,40) */
 function field(): { game: Game; road: Link } {
@@ -24,13 +25,13 @@ function field(): { game: Game; road: Link } {
   for (const p of G.players) if (p.id > 1) p.alive = false;
   for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
   const place = (b: Building, x: number, y: number) => {
-    b.x = x;
-    b.y = y;
+    b.x = x + 0.5;
+    b.y = y + 0.5;
   };
   place(G.players[0].hq, 20, 40);
   place(G.players[1].hq, 90, 40);
-  const a = addBuilding('depot', 1, 70, 40);
-  const b = addBuilding('depot', 1, 78, 40);
+  const a = addPost('depot', 1, 70, 40);
+  const b = addPost('depot', 1, 78, 40);
   recomputeNetwork();
   const road = G.links.find(
     l => (l.a === a && l.b === b) || (l.a === b && l.b === a),
@@ -47,7 +48,7 @@ const unit = (type: Unit['type'], owner: number, x: number, y: number) => {
 
 /** how far u stands from road l, tiles */
 const off = (u: Unit, l: Link) =>
-  segmentDist(u.x, u.y, l.a.x + 0.5, l.a.y + 0.5, l.b.x + 0.5, l.b.y + 0.5);
+  segmentDist(u.x, u.y, l.a.x, l.a.y, l.b.x, l.b.y);
 
 const burning = (game: Game, l: Link) =>
   (game.world.sab.get(l.key) || 0) > game.world.t;
@@ -74,7 +75,7 @@ describe('a road task is carried out to the end (KAN-60)', () => {
   it('the intent is checked by the protocol', () => {
     expect(
       cleanIntent({ t: 'sabotage', ids: [1, 2], road: '12_34', x: 3.7, y: 4 }),
-    ).toEqual({ t: 'sabotage', ids: [1, 2], road: '12_34', x: 3, y: 4 });
+    ).toEqual({ t: 'sabotage', ids: [1, 2], road: '12_34', x: 3.6875, y: 4 });
     expect(
       cleanIntent({ t: 'sabotage', ids: [1], road: 'x', x: 3, y: 4 }),
     ).toBeNull();
@@ -132,7 +133,13 @@ describe('a road task is carried out to the end (KAN-60)', () => {
   it('on its spot the raider strikes a foe within reach without leaving the road', () => {
     const { game, road } = field();
     const r = unit('raid', 0, 74, 40);
-    game.apply(0, { t: 'sabotage', ids: [r.id], road: road.key, x: 74, y: 40 });
+    game.apply(0, {
+      t: 'sabotage',
+      ids: [r.id],
+      road: road.key,
+      x: 74.5,
+      y: 40.5,
+    });
     run(game, 1);
     const foe = unit('inf', 1, 74, 41);
     foe.y = r.y + 1;
@@ -148,7 +155,13 @@ describe('a road task is carried out to the end (KAN-60)', () => {
     const { game, road } = field();
     const s = unit('inf', 0, 72, 34);
     const foe = unit('inf', 1, 76, 37);
-    game.apply(0, { t: 'sabotage', ids: [s.id], road: road.key, x: 74, y: 40 });
+    game.apply(0, {
+      t: 'sabotage',
+      ids: [s.id],
+      road: road.key,
+      x: 74.5,
+      y: 40.5,
+    });
     expect(s.task?.kind).toBe('cut');
     let looked = false;
     run(game, 20, () => {
@@ -164,7 +177,13 @@ describe('a road task is carried out to the end (KAN-60)', () => {
   it('an arsonist hides its trap on the road, then is free', () => {
     const { game, road } = field();
     const a = unit('arsonist', 0, 76, 34);
-    game.apply(0, { t: 'sabotage', ids: [a.id], road: road.key, x: 74, y: 40 });
+    game.apply(0, {
+      t: 'sabotage',
+      ids: [a.id],
+      road: road.key,
+      x: 74.5,
+      y: 40.5,
+    });
     expect(a.task?.kind).toBe('trap');
     const set = run(game, 20, undefined, () => game.world.traps.has(road.key));
     expect(set).toBe(true);
@@ -205,7 +224,13 @@ describe('a road task is carried out to the end (KAN-60)', () => {
   it('the task ends when the road is gone; no task on a road of our own or an ally', () => {
     const { game, road } = field();
     const r = unit('raid', 0, 74, 33);
-    game.apply(0, { t: 'sabotage', ids: [r.id], road: road.key, x: 74, y: 40 });
+    game.apply(0, {
+      t: 'sabotage',
+      ids: [r.id],
+      road: road.key,
+      x: 74.5,
+      y: 40.5,
+    });
     road.a.dead = true;
     run(game, 1);
     expect(r.task).toBeNull();

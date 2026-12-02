@@ -13,6 +13,7 @@ import { bodiesNear, bodyR, partingBlows, wayTo } from './combat';
 import {
   findPath,
   guideField,
+  inSight,
   lastSearch,
   nearestPass,
   walkWithin,
@@ -23,12 +24,14 @@ import {
   awayFromEdge,
   clearAt,
   onLand,
-  openLine,
   paceAt,
+  stepOk,
   walkable,
 } from '../world/terrain';
+import { BODY } from '../config/buildings';
 import { unitMoved } from '../world/unitGrid';
 import { NAV_R } from '../world/navmesh';
+import { buildingAt, shutAt } from '../world/footprints';
 
 /**
  * one step of a unit toward (tx, ty) at its pace there (a road faster, a forest slower). A step
@@ -54,19 +57,34 @@ export function moveToward(
   const ny = e.y + uy * st;
   e.ang = detAtan2(dy, dx);
   turn(e, ux, uy);
-  if (walkable(nx, ny)) {
+  if (stepOk(e.x, e.y, nx, ny)) {
     e.x = nx;
     e.y = ny;
   } else {
-    // along the planks on a bridge, along the shore on the land
+    // along the planks on a bridge, along the shore on the land, round a building's footprint
     const t = alongEdge(e.x, e.y);
     if (!t) return false;
-    const s = (ux * t[0] + uy * t[1]) * st;
+    let s = (ux * t[0] + uy * t[1]) * st;
+    // round a building's footprint at full pace, the way it leans (on its left when head on): its
+    // path may have been laid before the building stood there
+    if (shutAt(nx, ny, BODY)) s = s < 0 ? -st : st;
     const sx = e.x + t[0] * s;
     const sy = e.y + t[1] * s;
-    if (Math.abs(s) < 1e-6 || !walkable(sx, sy)) return false;
-    e.x = sx;
-    e.y = sy;
+    if (Math.abs(s) >= 1e-6 && stepOk(e.x, e.y, sx, sy)) {
+      e.x = sx;
+      e.y = sy;
+    } else {
+      // shut inside a footprint, heading in: straight out of it first
+      const b = buildingAt(e.x, e.y, BODY);
+      if (!b) return false;
+      const out = awayFromEdge(e.x, e.y);
+      if (!out) return false;
+      const ox = e.x + out[0] * st;
+      const oy = e.y + out[1] * st;
+      if (!stepOk(e.x, e.y, ox, oy)) return false;
+      e.x = ox;
+      e.y = oy;
+    }
   }
   unitMoved(e);
   e.mv = 1;
@@ -92,6 +110,8 @@ export function turn(u: Unit, dx: number, dy: number) {
 
 /** a corner of the way counts as passed this close, tiles */
 const PASS = 0.2;
+/** and this close when the next one is in plain sight from here */
+const CORNER_NEAR = 0.8;
 /** the last point counts as reached this close (an exact place in the ranks: END) */
 const ARRIVE = 0.25;
 const END = 0.06;
@@ -168,10 +188,12 @@ export function followPath(e: Unit, speed: number, dt: number) {
       p.shift();
       continue;
     }
-    // past the corner, on the next leg's side of it, and that leg's end is in sight
+    // past the corner, on the next leg's side of it, or close by it (mates may stand on it: a
+    // corner round a building is where troops wait), and that leg's end is in sight
     if (
-      (e.x - ax) * (bx - ax) + (e.y - ay) * (by - ay) > 0 &&
-      openLine(e.x, e.y, bx, by, 0.05)
+      ((e.x - ax) * (bx - ax) + (e.y - ay) * (by - ay) > 0 ||
+        dist(e.x, e.y, ax, ay) < CORNER_NEAR) &&
+      inSight(e.x, e.y, bx, by)
     ) {
       p.shift();
       continue;
@@ -688,7 +710,7 @@ export function nextLeg(u: Unit) {
  * The order lapses when the post is ours, gone, or cannot be captured any more.
  */
 export function orderCapture(units: Unit[], b: Building) {
-  orderMove(units, b.x + 0.5, b.y + 0.5, 'move');
+  orderMove(units, b.x, b.y, 'move');
   for (const u of units) u.capB = b.id;
 }
 
@@ -732,7 +754,17 @@ const WADE = 0.5;
  */
 export function wade(u: Unit, speed: number, dt: number): boolean {
   if (walkable(u.x, u.y)) return false;
-  const s = nearestPass(u.x, u.y, 20);
+  // put down inside a building's footprint (hired, summoned or shoved there): out of it first, to
+  // the nearest point it may stand on (not straight away from the building: a mountain or the
+  // water may be there)
+  let s: Tile | null = null;
+  if (buildingAt(u.x, u.y, BODY))
+    for (const [ox, oy] of SPOTS)
+      if (walkable(u.x + ox, u.y + oy)) {
+        s = [u.x + ox, u.y + oy];
+        break;
+      }
+  if (!s) s = nearestPass(u.x, u.y, 20);
   if (!s) return true;
   const dx = s[0] - u.x;
   const dy = s[1] - u.y;

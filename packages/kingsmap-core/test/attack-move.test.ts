@@ -3,7 +3,8 @@ import { Terrain } from '@kingmap-rts/kingsmap-types';
 import { cleanIntent } from '@kingmap-rts/kingsmap-protocol';
 import { createGame, type Game } from '../src/index';
 import type { Unit, UnitType } from '../src/sim/world/types';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
+import { addPost } from './support/post';
 
 /** an empty plain with two realms and nothing else on it */
 function field() {
@@ -19,7 +20,6 @@ function field() {
   G.buildings = [];
   G.links = [];
   G.byId.clear();
-  G.bAt.fill(-1);
   for (const p of G.players) {
     p.alive = p.id < 2;
     p.res = { wood: 9e5, ore: 0, steel: 9e5, food: 9e5, crystal: 0 };
@@ -131,7 +131,7 @@ describe('attack-move (KAN-61)', () => {
 
   it('never strikes an enemy building by itself (KAN-41): a depot by the way stays whole', () => {
     const game = field();
-    const store = addBuilding('depot', 1, 40, 33);
+    const store = addPost('depot', 1, 40, 33);
     const group = [squad(0, 20, 30), squad(0, 20, 31.5), squad(0, 21.5, 30.5)];
     game.apply(0, { t: 'move', ids: ids(group), x: 60, y: 31, mode: 'amove' });
     runUntil(game, 40, () => group.every(settled));

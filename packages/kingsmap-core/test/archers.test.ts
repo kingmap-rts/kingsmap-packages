@@ -5,9 +5,10 @@ import { cleanIntent } from '@kingmap-rts/kingsmap-protocol';
 import { createGame, rules, type Game } from '../src/index';
 import type { Building, Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { terrainMap } from '../src/sim/state';
+import { addPost } from './support/post';
 
 const { ARCHER_COST, ARCHER_HP, ARCHERS_MAX, ARROW_DMG } = rules;
 
@@ -25,10 +26,10 @@ function field(): { game: Game; hq: Building; fort: Building } {
   for (const p of G.players) if (p.id > 1) p.alive = false;
   for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
   const hq = G.players[0].hq;
-  hq.x = 20;
-  hq.y = 40;
-  G.players[1].hq.x = 90;
-  G.players[1].hq.y = 40;
+  hq.x = 20.5;
+  hq.y = 40.5;
+  G.players[1].hq.x = 90.5;
+  G.players[1].hq.y = 40.5;
   G.players[0].res = {
     wood: 1000,
     ore: 0,
@@ -36,7 +37,7 @@ function field(): { game: Game; hq: Building; fort: Building } {
     food: 1000,
     crystal: 0,
   };
-  const fort = addBuilding('depot', 0, 28, 40);
+  const fort = addPost('depot', 0, 28, 40);
   recomputeNetwork();
   expect(game.apply(0, { t: 'spec', b: fort.id, s: 'fort' })).toBeNull();
   return { game, hq, fort };
@@ -102,7 +103,7 @@ describe('archers on forts and the castle (KAN-30)', () => {
     const { game, fort } = field();
     const G = game.world;
     const p = G.players[0];
-    const post = addBuilding('depot', 0, 20, 48);
+    const post = addPost('depot', 0, 20, 48);
     recomputeNetwork();
     expect(game.apply(0, { t: 'arm', b: post.id })?.key).toBe(
       'error.notAllowed',

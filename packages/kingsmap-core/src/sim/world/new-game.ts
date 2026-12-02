@@ -1,7 +1,8 @@
 /** Creating a match: map, players, castles and starting troops. */
+import { clearRound } from './footprints';
 import type { Building, Difficulty, NewGameOptions, Player } from './types';
 import { DEFAULT_BOT_PARAMS } from '../config/ai';
-import { COLORS, SEATS, TILES } from '../config/map';
+import { COLORS, SEATS } from '../config/map';
 import { DIFFICULTY } from '../config/match';
 import { G, matchState, activate, newMatch, setWorld } from '../state';
 import { recomputeNetwork } from '../systems/network';
@@ -74,7 +75,7 @@ export function newGame(diff: Difficulty, opts: NewGameOptions) {
     fx: [],
     links: [],
     claims: [],
-    bAt: new Int32Array(TILES).fill(-1),
+    clearings: [],
     linkFree: new Map(),
     cong: new Map(),
     sab: new Map(),
@@ -138,9 +139,11 @@ export function newGame(diff: Difficulty, opts: NewGameOptions) {
     };
     G.players.push(p);
     const [sx, sy] = starts[i];
-    p.hq = addBuilding('hq', i, sx, sy);
+    // the castle stands in the middle of its start tile; its first troops just in front of it
+    p.hq = addBuilding('hq', i, sx + 0.5, sy + 0.5);
+    clearRound(p.hq);
     for (let k = 0; k < 3; k++)
-      addUnit('inf', i, sx + 0.5 + (k - 1) * 0.8, sy + 1.6);
+      addUnit('inf', i, sx + 0.5 + (k - 1) * 0.8, sy + 2.2);
   }
   recomputeNetwork();
 }

@@ -68,7 +68,7 @@ export function botPaths(
       const l = G.links.find(
         l => l.owner === p.id && (l.a === p.hq || l.b === p.hq),
       );
-      if (l) cast(p, (l.a.x + l.b.x) / 2 + 0.5, (l.a.y + l.b.y) / 2 + 0.5);
+      if (l) cast(p, (l.a.x + l.b.x) / 2, (l.a.y + l.b.y) / 2);
       break;
     }
     case 'panic': {
@@ -81,12 +81,12 @@ export function botPaths(
               p.hq.y,
               30,
             );
-      if (b) cast(p, b.x + 0.5, b.y + 0.5);
+      if (b) cast(p, b.x, b.y);
       break;
     }
     case 'night': {
       const b = gT || nearest(foeB, p.hq.x, p.hq.y, 30);
-      if (b) cast(p, b.x + 0.5, b.y + 0.5);
+      if (b) cast(p, b.x, b.y);
       break;
     }
     case 'rain':
@@ -94,7 +94,7 @@ export function botPaths(
         gT &&
         army.some(u => u.job === 'push' && dist(u.x, u.y, gT.x, gT.y) < 7)
       )
-        cast(p, gT.x + 0.5, gT.y + 0.5);
+        cast(p, gT.x, gT.y);
       break;
     case 'rally':
       if (threat || army.some(u => u.job === 'push')) cast(p, p.hq.x, p.hq.y);
@@ -111,7 +111,7 @@ export function botPaths(
           !b.rBonus &&
           b.linked,
       );
-      if (b) cast(p, b.x + 0.5, b.y + 0.5);
+      if (b) cast(p, b.x, b.y);
       break;
     }
   }

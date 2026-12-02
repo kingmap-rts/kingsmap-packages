@@ -52,8 +52,8 @@ export function capture(b: Building, pid: number) {
   logEvent('capture', pid, { v: old, spec: b.spec });
   b.hp = Math.max(b.hp, b.maxhp * 0.5);
   G.fx.push({
-    x: b.x + 0.5,
-    y: b.y + 0.5,
+    x: b.x,
+    y: b.y,
     t: 0,
     dur: 1,
     r: 1.8,
@@ -86,12 +86,9 @@ export function captureTick(dt: number) {
     let defended = false;
     for (const u of G.units) {
       if (u.dead) continue;
-      if (
-        Math.abs(u.x - b.x - 0.5) > CAPTURE_R ||
-        Math.abs(u.y - b.y - 0.5) > CAPTURE_R
-      )
+      if (Math.abs(u.x - b.x) > CAPTURE_R || Math.abs(u.y - b.y) > CAPTURE_R)
         continue;
-      if (dist(u.x, u.y, b.x + 0.5, b.y + 0.5) > CAPTURE_R) continue;
+      if (dist(u.x, u.y, b.x, b.y) > CAPTURE_R) continue;
       if (u.owner === b.owner) {
         defended = true;
         break;

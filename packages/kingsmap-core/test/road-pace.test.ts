@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createGame, rules, type Game } from '../src/index';
 import type { Building, Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { roadRoute } from '../src/sim/systems/roads';
 import { terrainMap } from '../src/sim/state';
@@ -11,6 +11,7 @@ import { onRoad as isRoad } from '../src/sim/systems/ways';
 import { sampleField } from '../src/sim/world/field';
 import { navOf } from '../src/sim/world/navmesh';
 import { terrainChanged, walkable } from '../src/sim/world/terrain';
+import { addPost } from './support/post';
 
 const { MAP_W, ROAD_PACE } = rules;
 
@@ -43,16 +44,15 @@ function field(
         terrainMap[y * MAP_W + x] = Terrain.Mountain;
   terrainChanged();
   const own = o.owner ?? 0;
-  G.players[0].hq.x = 10;
-  G.players[0].hq.y = 20;
-  G.players[1].hq.x = 100;
-  G.players[1].hq.y = 70;
+  G.players[0].hq.x = 10.5;
+  G.players[0].hq.y = 20.5;
+  G.players[1].hq.x = 100.5;
+  G.players[1].hq.y = 70.5;
   const hq = G.players[own].hq;
-  hq.x = 20;
-  hq.y = 40;
+  hq.x = 20.5;
+  hq.y = 40.5;
   const posts: Building[] = [hq];
-  for (let x = 28; x <= 60; x += 8)
-    posts.push(addBuilding('depot', own, x, 40));
+  for (let x = 28; x <= 60; x += 8) posts.push(addPost('depot', own, x, 40));
   recomputeNetwork();
   return { game, posts };
 }
@@ -166,11 +166,7 @@ describe('roads speed troops up (KAN-37)', () => {
   it('a road bent round a mountain speeds along the bend, the way the map draws it', () => {
     const { game, posts } = field({ mountain: true });
     const l = linkOf(game, posts[1], posts[2]);
-    const pts = roadRoute(
-      terrainMap,
-      [l.a.x + 0.5, l.a.y + 0.5],
-      [l.b.x + 0.5, l.b.y + 0.5],
-    );
+    const pts = roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
     // it does not run straight through the ridge, and all of it speeds troops up
     const mountain = navOf(terrainMap).mountain;
     for (let i = 1; i < pts.length; i++)
@@ -181,11 +177,12 @@ describe('roads speed troops up (KAN-37)', () => {
         expect(isRoad(x, y)).toBe(true);
       }
     expect(pts.some(([, y]) => Math.abs(y - 40.5) > 0.5)).toBe(true);
+    // (to the road short of the next post: an order onto a post stands beside it, KAN-169)
     const u = soldier(0, 22, 40);
-    move(game, 0, [u], 44, 40);
+    move(game, 0, [u], 42, 40);
     expect(offRoad(u)).toBeLessThan(3);
     walk(game, [u]);
-    expect(Math.hypot(u.x - 44.5, u.y - 40.5)).toBeLessThan(0.7);
+    expect(Math.hypot(u.x - 42.5, u.y - 40.5)).toBeLessThan(0.7);
   });
 
   it('a bridge is road too; a burnt road speeds no one', () => {
@@ -266,9 +263,9 @@ describe('roads speed troops up (KAN-37)', () => {
     expect(roadLen(u)).toBe(0);
     game.step();
     const hq = game.world.players[0].hq;
-    hq.y = 62;
-    hq.x = 20;
-    for (let x = 28; x <= 60; x += 8) addBuilding('depot', 0, x, 62);
+    hq.y = 62.5;
+    hq.x = 20.5;
+    for (let x = 28; x <= 60; x += 8) addPost('depot', 0, x, 62);
     recomputeNetwork();
     expect(onRoad(40, 62)).toBe(true);
     expect(roadLen(u)).toBeGreaterThan(20);

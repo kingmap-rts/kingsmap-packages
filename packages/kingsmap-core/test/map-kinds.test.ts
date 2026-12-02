@@ -116,7 +116,11 @@ describe('map kinds', () => {
       for (const seed of SEEDS) {
         const g = createGame({ seed, headless: true, humans: {}, map });
         const { terrain: t, deposits: dep, sites } = g.map;
-        const hqs = g.world.players.map(p => p.hq);
+        // the castles' tiles (a castle stands at its tile's middle, KAN-169)
+        const hqs = g.world.players.map(p => ({
+          x: Math.floor(p.hq.x),
+          y: Math.floor(p.hq.y),
+        }));
         expect(hqs).toHaveLength(10);
         for (const h of hqs) {
           expect(dryAt(t, h.x, h.y)).toBe(true);

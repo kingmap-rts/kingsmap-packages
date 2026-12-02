@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createGame, rules, type Game } from '../src/index';
 import type { Building, Tile, Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { laneEnds, overWater, STRIP } from '../src/sim/systems/bridges';
 import { bridgeLanes, roadRoute } from '../src/sim/systems/roads';
@@ -17,6 +17,7 @@ import {
   terrainChanged,
   walkable,
 } from '../src/sim/world/terrain';
+import { addPost } from './support/post';
 
 const { MAP_W, MAP_H } = rules;
 
@@ -46,8 +47,8 @@ function river(withRoad: boolean) {
   h0.y = 40;
   h1.x = 70;
   h1.y = 40;
-  const a = withRoad ? addBuilding('depot', 0, 26, 40) : null;
-  const b = withRoad ? addBuilding('depot', 0, 35, 40) : null;
+  const a = withRoad ? addPost('depot', 0, 26, 40) : null;
+  const b = withRoad ? addPost('depot', 0, 35, 40) : null;
   recomputeNetwork();
   return { game, a, b };
 }
@@ -220,8 +221,8 @@ describe('bridges (KAN-36)', () => {
     move(game, 0, u, 38, 44);
     expect(pathLen(u)).toBeGreaterThan(50);
     game.step();
-    addBuilding('depot', 0, 26, 40);
-    addBuilding('depot', 0, 35, 40);
+    addPost('depot', 0, 26, 40);
+    addPost('depot', 0, 35, 40);
     recomputeNetwork();
     expect(crosses(u)).toBe(true);
   });
@@ -247,7 +248,13 @@ describe('bridges (KAN-36)', () => {
           [ax + 0.5, ay + 0.5],
           [bx + 0.5, by + 0.5],
         );
-        const lanes = bridgeLanes(terrain, ax, ay, bx, by);
+        const lanes = bridgeLanes(
+          terrain,
+          ax + 0.5,
+          ay + 0.5,
+          bx + 0.5,
+          by + 0.5,
+        );
         // every point along the road: on the walkable land, or on the planks of one of its bridges
         const onPlanks = (x: number, y: number) => {
           for (let k = 0; k < lanes.length; k += 4) {

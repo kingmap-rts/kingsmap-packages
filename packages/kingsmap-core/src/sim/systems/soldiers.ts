@@ -37,7 +37,15 @@ import { HEAVY_UNITS, UNITS } from '../config/units';
 import { G } from '../state';
 import { dist, vecLen } from '../util/geometry';
 import { rand } from '../util/rng';
-import { alongEdge, onLand, openLine, walkable } from '../world/terrain';
+import {
+  alongEdge,
+  onLand,
+  openLine,
+  stepOk,
+  walkable,
+} from '../world/terrain';
+import { shutAt } from '../world/footprints';
+import { BODY } from '../config/buildings';
 import { unitsNear } from '../world/unitGrid';
 import { blowBonus, kill, melee, MELEE_PACE } from './combat';
 import { laneDir, laneSpot, onLanding, overWater, wayOnto } from './bridges';
@@ -424,18 +432,20 @@ function stepTo(
   const k = d <= step ? 1 : step / d;
   const nx = s.x + dx * k;
   const ny = s.y + dy * k;
-  if (walkable(nx, ny)) {
+  if (stepOk(s.x, s.y, nx, ny)) {
     s.x = nx;
     s.y = ny;
     return true;
   }
-  // a wall (a mountain, the water, a bridge's side) in the way: he slides along it
+  // a wall (a mountain, the water, a bridge's side, a building) in the way: he slides along it
+  // (round a building at his full step, the way he leans: a post stands between him and his place)
   const e = alongEdge(s.x, s.y);
   if (!e) return false;
-  const a = (dx * e[0] + dy * e[1]) * k;
+  let a = (dx * e[0] + dy * e[1]) * k;
+  if (shutAt(nx, ny, BODY)) a = a < 0 ? -d * k : d * k;
   const sx = s.x + e[0] * a;
   const sy = s.y + e[1] * a;
-  if (Math.abs(a) < 1e-6 || !walkable(sx, sy)) return false;
+  if (Math.abs(a) < 1e-6 || !stepOk(s.x, s.y, sx, sy)) return false;
   s.x = sx;
   s.y = sy;
   return true;

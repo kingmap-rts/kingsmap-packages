@@ -456,8 +456,11 @@ export interface World {
    * rules.ownerAt / rules.claimDepth)
    */
   claims: number[];
-  /** building id on every tile (-1 = none) */
-  bAt: Int32Array;
+  /**
+   * the ground cleared round the buildings built so far (KAN-169): x, y, radius (tiles) each. The
+   * forest there is cut (plain ground for pace and yield) and the map shows no trees or rocks in it
+   */
+  clearings: number[];
   /** road key -> time the road is free for the next caravan */
   linkFree: Map<string, number>;
   /** road key -> time it was last congested */

@@ -15,7 +15,10 @@ import {
   ARCHERS_MAX,
   ARCHER_COST,
   ARCHER_HP,
+  BUILD_GAP,
+  FOOTPRINT,
   POST_SPECS,
+  SITE_ROOM,
 } from '../config/buildings';
 import { COLORS } from '../config/map';
 import { UNITS } from '../config/units';
@@ -26,14 +29,19 @@ import {
   unitCost,
   unitUnlocked,
 } from '../modifiers';
-import { G, siteAt, sites } from '../state';
+import { G, sites } from '../state';
 import { hostile } from '../systems/diplomacy';
-import { SPIRAL } from '../systems/movement';
-import { dist, tileIndex, inBounds } from '../util/geometry';
+import { dist, inBounds } from '../util/geometry';
 import { rand } from '../util/rng';
 import { addBuilding, addUnit, canHire, isDepot } from '../world/entities';
 import { logEvent, msg } from '../world/events';
-import { dry, onLand } from '../world/terrain';
+import { clearAt, onLand } from '../world/terrain';
+import {
+  buildingAt,
+  buildingsChanged,
+  clearRound,
+  footprint,
+} from '../world/footprints';
 import { spend } from '../ledger';
 
 export function canAfford(p: Player, c: Cost) {
@@ -60,14 +68,16 @@ export function buildCheck(
   y: number,
 ): GameMessage | null {
   if (!inBounds(x, y)) return msg('error.offMap');
-  const k = tileIndex(x, y);
-  // dry land, and its middle on ground troops stand on: a post at the tip of a spit nobody can
-  // walk to could be neither held nor taken (KAN-169)
-  if (!dry(x, y) || !onLand(x + 0.5, y + 0.5)) return msg('error.notBuildable');
-  if (G.bAt[k] !== -1) return msg('error.tileTaken');
-  if (siteAt[k] >= 0)
-    return msg('error.siteHere', { site: sites[siteAt[k]].type });
-  const own = ownerAt(G, x + 0.5, y + 0.5);
+  // its whole footprint on the land (KAN-169: no tiles; a post at the tip of a spit nobody can
+  // walk to could be neither held nor taken)
+  const fp = type === 'hq' ? FOOTPRINT.hq : FOOTPRINT.depot;
+  if (clearAt(x, y) < fp) return msg('error.notBuildable');
+  // clear of the other buildings' footprints, with room to pass between
+  if (buildingAt(x, y, fp + BUILD_GAP)) return msg('error.tileTaken');
+  for (const st of sites)
+    if (dist(st.x + 0.5, st.y + 0.5, x, y) < fp + SITE_ROOM)
+      return msg('error.siteHere', { site: st.type });
+  const own = ownerAt(G, x, y);
   if (own !== -1 && own !== p.id)
     return hostile(p.id, own) ? msg('error.enemyLand') : msg('error.allyLand');
   let ok = false;
@@ -98,6 +108,8 @@ export function build(
   p.stats.built++;
   logEvent('build', p.id, { x, y });
   const b = addBuilding(type, p.id, x, y);
+  // the trees round it are cut (KAN-169)
+  clearRound(b);
   G.netT = 0;
   b.linked = true;
   return null;
@@ -114,6 +126,9 @@ export function specialize(
   if (!canAfford(p, POST_SPECS[s])) return msg('error.noResources');
   pay(p, POST_SPECS[s]);
   b.spec = s;
+  // its footprint grows with what it becomes: refiled, and the ground round it cleared wider
+  buildingsChanged();
+  clearRound(b);
   p.stats.specs++;
   p.stats[s]++;
   logEvent('spec', p.id, { s });
@@ -124,8 +139,8 @@ export function specialize(
     b.arch = 1;
   }
   G.fx.push({
-    x: b.x + 0.5,
-    y: b.y + 0.5,
+    x: b.x,
+    y: b.y,
     t: 0,
     dur: 0.8,
     r: 1.3,
@@ -164,8 +179,8 @@ export function arm(p: Player, b: Building | undefined): GameMessage | null {
   b.hp += hp;
   logEvent('arm', p.id, { n: b.arch });
   G.fx.push({
-    x: b.x + 0.5,
-    y: b.y + 0.5,
+    x: b.x,
+    y: b.y,
     t: 0,
     dur: 0.8,
     r: 1.3,
@@ -175,20 +190,25 @@ export function arm(p: Player, b: Building | undefined): GameMessage | null {
 }
 
 /**
- * where a hired unit appears around its building: first the tiles in front of it (the two rows
- * below it, nearest first), where the building's picture, drawn up from its foot, never covers it;
- * then the rest of the spiral as before. The plain spiral began with the row above, so new troops
- * stood behind the castle, out of sight.
+ * where a hired unit appears around its building (KAN-169: points, not tiles): on rings outside its
+ * footprint, first in front of it (below it on the map, where its picture, drawn up from its foot,
+ * never covers it), then round to its sides and back. Unit vectors, front first.
  */
-export const HIRE_SPOTS: readonly (readonly [number, number])[] = (() => {
-  const front = SPIRAL.slice(1)
-    .filter(([dx, dy]) => dy >= 1 && dy <= 2 && Math.abs(dx) <= 2)
-    .sort(
-      (a, b) => a[1] - b[1] || Math.abs(a[0]) - Math.abs(b[0]) || a[0] - b[0],
-    );
-  const rest = SPIRAL.slice(1).filter(o => !front.includes(o));
-  return [...front, ...rest].map(([dx, dy]) => [dx, dy] as const);
+export const HIRE_DIRS: readonly (readonly [number, number])[] = (() => {
+  const out: [number, number][] = [[0, 1]];
+  // alternately right and left of the front, a twelfth of a turn at a time (no trigonometry: the
+  // sines and cosines of 30° steps, exact enough and the same everywhere)
+  const c = [1, 0.8660254037844386, 0.5, 0, -0.5, -0.8660254037844386, -1];
+  const s = [0, 0.5, 0.8660254037844386, 1, 0.8660254037844386, 0.5, 0];
+  for (let k = 1; k < 7; k++) {
+    out.push([s[k], c[k]]);
+    if (k < 6) out.push([-s[k], c[k]]);
+  }
+  return out;
 })();
+
+/** the rings hired units appear on: this far beyond the building's footprint, tiles */
+const HIRE_RINGS = [0.7, 1.4, 2.1, 2.8];
 
 export function train(
   p: Player,
@@ -203,25 +223,22 @@ export function train(
   const d =
     at && !at.dead && at.linked && at.owner === p.id && canHire(at) ? at : p.hq;
   if (!d || d.dead) return msg('error.noCastle');
-  for (const [dx, dy] of HIRE_SPOTS) {
-    const x = d.x + dx;
-    const y = d.y + dy;
-    // a free tile whose middle is ground troops stand on (KAN-169: not the rim by the water)
-    if (
-      dry(x, y) &&
-      G.bAt[tileIndex(x, y)] === -1 &&
-      onLand(x + 0.5, y + 0.5)
-    ) {
+  const fp = footprint(d);
+  for (const ring of HIRE_RINGS)
+    for (const [ux, uy] of HIRE_DIRS) {
+      const x = d.x + ux * (fp + ring);
+      const y = d.y + uy * (fp + ring);
+      // ground troops stand on, off every footprint
+      if (!onLand(x, y, 0.1) || buildingAt(x, y, 0.3)) continue;
       pay(p, cost, 'hire');
       p.pop -= S.pop || 1;
       p.stats.hired++;
-      // somewhere about its middle; on the rim of the ground, at the middle itself
-      const ux = x + 0.3 + rand() * 0.4;
-      const uy = y + 0.3 + rand() * 0.4;
-      return onLand(ux, uy)
-        ? addUnit(type, p.id, ux, uy)
-        : addUnit(type, p.id, x + 0.5, y + 0.5);
+      // about that point; at the point itself where the jitter would leave the ground
+      const jx = x + (rand() - 0.5) * 0.4;
+      const jy = y + (rand() - 0.5) * 0.4;
+      return onLand(jx, jy) && !buildingAt(jx, jy, 0.3)
+        ? addUnit(type, p.id, jx, jy)
+        : addUnit(type, p.id, x, y);
     }
-  }
   return msg('error.noRoom');
 }

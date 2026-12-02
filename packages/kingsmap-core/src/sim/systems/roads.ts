@@ -218,7 +218,7 @@ export function roadRoute(
   return path;
 }
 
-/** the tiles under the road between the posts at tiles (ax, ay) and (bx, by), each once, in order */
+/** the tiles under the road between the posts at (ax, ay) and (bx, by) (their centres), each once, in order */
 export function roadTiles(
   terrain: ArrayLike<number> & object,
   ax: number,
@@ -230,7 +230,7 @@ export function roadTiles(
   const key = `${ax},${ay}>${bx},${by}`;
   const hit = c.get(key);
   if (hit) return hit;
-  const pts = roadRoute(terrain, [ax + 0.5, ay + 0.5], [bx + 0.5, by + 0.5]);
+  const pts = roadRoute(terrain, [ax, ay], [bx, by]);
   const out: number[] = [];
   const seen = new Set<number>();
   for (let s = 1; s < pts.length; s++) {
@@ -301,7 +301,7 @@ export function bridgeSpans(
 
 /**
  * (KAN-169: troops walk a bridge's lane, not tiles; the map keeps its decor off these tiles.)
- * The water tiles a bridge of the road between the posts at tiles (ax, ay) and (bx, by) covers:
+ * The water tiles a bridge of the road between the posts at (ax, ay) and (bx, by) (their centres) covers:
  * every water tile under the planks (the bridge's width, not only its middle line) along each
  * stretch of bridgeSpans of the road's route, and every water tile of roadTiles (so the road never
  * runs over water off its bridge). Side by side they always join edge to edge, so troops
@@ -318,7 +318,7 @@ export function bridgeTiles(
   const key = `${ax},${ay}>${bx},${by}`;
   const hit = c.get(key);
   if (hit) return hit;
-  const pts = roadRoute(terrain, [ax + 0.5, ay + 0.5], [bx + 0.5, by + 0.5]);
+  const pts = roadRoute(terrain, [ax, ay], [bx, by]);
   const out: number[] = [];
   const seen = new Set<number>();
   const mark = (x: number, y: number) => {
@@ -361,7 +361,7 @@ export function bridgeTiles(
 const LANDING = 0.8;
 
 /**
- * The middle lines of the bridges of the road between the posts at tiles (ax, ay) and (bx, by):
+ * The middle lines of the bridges of the road between the posts at (ax, ay) and (bx, by) (their centres):
  * x0, y0, x1, y1 (tiles) for each stretch of bridgeSpans of the road's route, run on LANDING
  * tiles onto the land at both ends (never past the route's own ends). Troops on a bridge walk its
  * middle line in single file. Empty when the road crosses no water. Do not change the returned array.
@@ -377,7 +377,7 @@ export function bridgeLanes(
   const key = `${ax},${ay}>${bx},${by}`;
   const hit = c.get(key);
   if (hit) return hit;
-  const pts = roadRoute(terrain, [ax + 0.5, ay + 0.5], [bx + 0.5, by + 0.5]);
+  const pts = roadRoute(terrain, [ax, ay], [bx, by]);
   const out: number[] = [];
   for (let s = 1; s < pts.length; s++) {
     const p = pts[s - 1];

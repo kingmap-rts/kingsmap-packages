@@ -22,7 +22,6 @@ export function field(seed = 3) {
   G.buildings = [];
   G.links = [];
   G.byId.clear();
-  G.bAt.fill(-1);
   for (const p of G.players) {
     p.alive = p.id < 2;
     p.res = { wood: 9e5, ore: 0, steel: 9e5, food: 9e5, crystal: 0 };

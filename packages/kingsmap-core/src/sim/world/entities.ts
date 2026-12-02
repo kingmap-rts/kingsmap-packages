@@ -1,4 +1,5 @@
 /** Creating buildings, units and caravans, and small queries about them. */
+import { buildingsChanged } from './footprints';
 import type {
   Bag,
   Building,
@@ -12,7 +13,7 @@ import { BUILDINGS, POST_SPECS } from '../config/buildings';
 import { UNITS } from '../config/units';
 import { hasPerk } from '../modifiers';
 import { G } from '../state';
-import { dist, tileIndex } from '../util/geometry';
+import { dist } from '../util/geometry';
 import { dominantResource, goodsTotal } from '../util/resources';
 import { rand } from '../util/rng';
 
@@ -51,7 +52,7 @@ export function addBuilding(
   if (type === 'hq') b.arch = 1;
   G.buildings.push(b);
   G.byId.set(b.id, b);
-  G.bAt[tileIndex(x, y)] = b.id;
+  buildingsChanged();
   return b;
 }
 
@@ -115,8 +116,8 @@ export function addConvoy(from: Building, to: Building, cargo: Bag) {
     id: G.nextId++,
     kind: 'c',
     owner: from.owner,
-    x: from.x + 0.5,
-    y: from.y + 0.5,
+    x: from.x,
+    y: from.y,
     cargo,
     res: dominantResource(cargo),
     hp: 30,
@@ -137,9 +138,10 @@ export const canHire = (b: Building) =>
 export const buildingIcon = (b: Building) =>
   b.spec ? POST_SPECS[b.spec].icon : BUILDINGS[b.type].icon;
 
-export const centerX = (e: Entity) => (e.kind === 'b' ? e.x + 0.5 : e.x);
+/** an entity's centre (a building's too: KAN-169, its x and y are its centre) */
+export const centerX = (e: Entity) => e.x;
 
-export const centerY = (e: Entity) => (e.kind === 'b' ? e.y + 0.5 : e.y);
+export const centerY = (e: Entity) => e.y;
 
 export function nearestLinkedDepot(owner: number, x: number, y: number) {
   let best = null;

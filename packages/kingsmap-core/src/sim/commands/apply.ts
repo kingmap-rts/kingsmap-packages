@@ -90,7 +90,7 @@ export function applyCommand(seat: number, c: Intent): GameMessage | null {
       const l = G.links.find(q => q.key === String(c.road));
       if (!l || l.owner === seat) return null;
       if (!hostile(seat, l.owner)) return msg('error.ally');
-      orderSabotage(orderable(c.ids), l, c.x | 0, c.y | 0);
+      orderSabotage(orderable(c.ids), l, c.x, c.y);
       return null;
     }
     case 'stop':
@@ -106,7 +106,7 @@ export function applyCommand(seat: number, c: Intent): GameMessage | null {
       }
       return null;
     case 'build':
-      return build(p, 'depot', c.x | 0, c.y | 0);
+      return build(p, 'depot', c.x, c.y);
     case 'train': {
       const r = train(
         p,

@@ -1,3 +1,4 @@
+import { buildingsChanged } from './sim/world/footprints';
 import {
   Lockstep,
   type GameMap,
@@ -229,8 +230,10 @@ export class Game {
 
   private use(): void {
     activate(this.match);
-    // (a map painted over after the match began: see terrainChanged)
+    // (a map painted over after the match began: see terrainChanged; buildings moved by hand, as
+    // a test or the sandbox does: their footprints are filed again, the revision kept if unchanged)
     terrainChanged();
+    buildingsChanged();
   }
 }
 

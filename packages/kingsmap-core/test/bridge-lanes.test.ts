@@ -5,12 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { createGame, rules, type Game } from '../src/index';
 import type { Unit, UnitType } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { bridgeLanes } from '../src/sim/systems/roads';
 import { terrainMap } from '../src/sim/state';
 import { STRIP } from '../src/sim/systems/bridges';
-import { onLand, terrainChanged, walkable } from '../src/sim/world/terrain';
+import { terrainChanged, walkable } from '../src/sim/world/terrain';
+import { addPost } from './support/post';
+import { offGround } from './support/ground';
 
 const { MAP_W } = rules;
 
@@ -36,14 +38,20 @@ function river(a: [number, number], b: [number, number]) {
   for (let y = 10; y < 70; y++)
     for (let x = 30; x <= 32; x++) terrainMap[y * MAP_W + x] = Terrain.Water;
   terrainChanged();
-  G.players[0].hq.x = 20;
-  G.players[0].hq.y = 40;
-  G.players[1].hq.x = 70;
-  G.players[1].hq.y = 40;
-  addBuilding('depot', 0, a[0], a[1]);
-  addBuilding('depot', 0, b[0], b[1]);
+  G.players[0].hq.x = 20.5;
+  G.players[0].hq.y = 40.5;
+  G.players[1].hq.x = 70.5;
+  G.players[1].hq.y = 40.5;
+  addPost('depot', 0, a[0], a[1]);
+  addPost('depot', 0, b[0], b[1]);
   recomputeNetwork();
-  const lanes = bridgeLanes(terrainMap, a[0], a[1], b[0], b[1]);
+  const lanes = bridgeLanes(
+    terrainMap,
+    a[0] + 0.5,
+    a[1] + 0.5,
+    b[0] + 0.5,
+    b[1] + 0.5,
+  );
   expect(lanes.length).toBe(4);
   return { game, lane: [...lanes] as [number, number, number, number] };
 }
@@ -74,7 +82,7 @@ function offLane([x0, y0, x1, y1]: number[], x: number, y: number) {
 }
 
 /** off the land itself: over the water (on a bridge's planks, or in the water) */
-const overWater = (u: Unit) => !onLand(u.x, u.y);
+const overWater = (u: Unit) => offGround(u.x, u.y);
 
 /**
  * Steps the match `secs` seconds; every tick, every live unit over the water must stand on a bridge
@@ -210,14 +218,14 @@ function shore() {
   for (let y = 20; y < 38; y++)
     for (let x = 30; x <= 36; x++) terrainMap[y * MAP_W + x] = Terrain.Mountain;
   terrainChanged();
-  G.players[0].hq.x = 20;
-  G.players[0].hq.y = 40;
-  G.players[1].hq.x = 70;
-  G.players[1].hq.y = 40;
-  addBuilding('depot', 0, 29, 39);
-  addBuilding('depot', 0, 37, 39);
+  G.players[0].hq.x = 20.5;
+  G.players[0].hq.y = 40.5;
+  G.players[1].hq.x = 70.5;
+  G.players[1].hq.y = 40.5;
+  addPost('depot', 0, 29, 39);
+  addPost('depot', 0, 37, 39);
   recomputeNetwork();
-  const lanes = bridgeLanes(terrainMap, 29, 39, 37, 39);
+  const lanes = bridgeLanes(terrainMap, 29.5, 39.5, 37.5, 39.5);
   expect(lanes.length).toBe(4);
   // the planks along y = 39.5, the strip of land along y = 38.5, and no ground between them
   for (const x of [31.5, 33.5, 35.5]) {
@@ -231,7 +239,7 @@ function shore() {
 }
 
 /** off the land itself (on the planks or in the water) */
-const wet = (x: number, y: number) => !onLand(x, y);
+const wet = (x: number, y: number) => offGround(x, y);
 
 /**
  * Steps the match `secs` seconds and watches every unit and soldier: whoever steps from the land

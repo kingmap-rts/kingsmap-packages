@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createGame, type Game } from '../src/index';
-import { HIRE_SPOTS } from '../src/sim/commands/build';
+import { HIRE_DIRS } from '../src/sim/commands/build';
 
 const start = () =>
   createGame({ seed: 21, headless: true, humans: { 0: 'a' } });
@@ -21,8 +21,9 @@ describe('hiring (KAN-17: new troops stand in front of the building)', () => {
     const game = start();
     const hq = game.world.players[0].hq;
     const [u] = hire(game, 1);
+    // (KAN-169: the castle's x, y is its centre; troops appear outside its footprint, in front)
     expect(u.y).toBeGreaterThan(hq.y + 1);
-    expect(Math.abs(u.x - (hq.x + 0.5))).toBeLessThan(1);
+    expect(Math.abs(u.x - hq.x)).toBeLessThan(1);
   });
 
   it('the first ten hires all stand in the two rows in front of it', () => {
@@ -30,19 +31,16 @@ describe('hiring (KAN-17: new troops stand in front of the building)', () => {
     const hq = game.world.players[0].hq;
     for (const u of hire(game, 10)) {
       expect(u.y).toBeGreaterThan(hq.y + 1);
-      expect(u.y).toBeLessThan(hq.y + 3);
+      expect(u.y).toBeLessThan(hq.y + 3.5);
     }
   });
 
-  it('every spot around the building is still tried, the front ones first', () => {
-    expect(HIRE_SPOTS.slice(0, 3)).toEqual([
-      [0, 1],
-      [-1, 1],
-      [1, 1],
-    ]);
-    expect(HIRE_SPOTS.slice(0, 10).every(([, dy]) => dy >= 1)).toBe(true);
-    const key = ([x, y]: readonly [number, number]) => `${x},${y}`;
-    expect(new Set(HIRE_SPOTS.map(key)).size).toBe(HIRE_SPOTS.length);
-    expect(HIRE_SPOTS.length).toBe(120); // the spiral of radius 5 without its centre
+  it('every way round the building is still tried, the front ones first', () => {
+    expect(HIRE_DIRS[0]).toEqual([0, 1]);
+    // to the right and the left of the front in turn, all of them unit vectors
+    for (const [x, y] of HIRE_DIRS) expect(Math.hypot(x, y)).toBeCloseTo(1, 9);
+    expect(HIRE_DIRS.slice(0, 5).every(([, dy]) => dy > 0)).toBe(true);
+    expect(HIRE_DIRS[1][0]).toBeCloseTo(-HIRE_DIRS[2][0], 9);
+    expect(HIRE_DIRS[HIRE_DIRS.length - 1]).toEqual([0, -1]);
   });
 });

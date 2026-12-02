@@ -6,22 +6,28 @@
  * it goes their way). A path is a list of points (tiles, not tile indices), the last one its goal.
  * Scratch buffers are shared by all matches.
  */
-import type { Tile } from '../world/types';
+import type { Building, Tile } from '../world/types';
 import { ROAD_PACE } from '../config/network';
 import { terrainMap } from '../state';
 import { sq } from '../util/geometry';
-import { sampleField } from '../world/field';
 import {
   nearestIn,
   nearestPoly,
   navOf,
+  NAV_R,
   polyAt,
   type NavMesh,
-  forestOf,
 } from '../world/navmesh';
 import { laneEnds, plankAt, STRIP } from './bridges';
 import { ways, type Ways } from './ways';
-import { openLine } from '../world/terrain';
+import { clearAt, forestAt, openLine, walkable } from '../world/terrain';
+import { BODY } from '../config/buildings';
+import {
+  buildingAcross,
+  buildingAt,
+  footprint,
+  gateMouths,
+} from '../world/footprints';
 
 /** pieces and road nodes A* expanded since the last reset (not simulation state: benchmarks read it) */
 export const searchStats = { expanded: 0, settled: 0 };
@@ -119,7 +125,7 @@ function room(n: number) {
 
 /** a step through the forest at (x, y) costs FOREST_COST, over open ground 1 */
 const going = (m: NavMesh, x: number, y: number) =>
-  sampleField(forestOf(terrainMap), x, y) >= 0.5 ? FOREST_COST : 1;
+  forestAt(x, y) ? FOREST_COST : 1;
 
 /**
  * calls f(neighbour, cost, ex, ey) for every way out of node i entered at (x, y): to a neighbouring
@@ -554,7 +560,223 @@ function pointsOf(
     px = p[0];
     py = p[1];
   }
-  return clean;
+  return skirt(clean, sr.sx, sr.sy);
+}
+
+/** a way passes a building's footprint this far out from its rim at least, tiles (BODY plus a hair) */
+const SKIRT = BODY + 0.15;
+/** detour points stand this much farther out than SKIRT asks (a chord, not the arc) */
+const SKIRT_OUT = 1.2;
+/** at most this many detours a way (a ring of posts never loops it) */
+const SKIRTS = 24;
+
+/**
+ * Is (bx, by) in plain sight from (ax, ay): the straight line clear of the ground's edge and of
+ * every building's footprint (a gate along its road aside)
+ */
+export function inSight(ax: number, ay: number, bx: number, by: number) {
+  if (!openLine(ax, ay, bx, by, 0.05)) return false;
+  const skip = new Set<Building>();
+  for (;;) {
+    const hit = buildingAcross(ax, ay, bx, by, BODY, skip);
+    if (!hit) return true;
+    if (!openThrough(ax, ay, bx, by, hit.b)) return false;
+    skip.add(hit.b);
+  }
+}
+
+/** on the ground itself (not the planks over the water) */
+const ground = (x: number, y: number) => clearAt(x, y) >= NAV_R - 0.05;
+
+/** is the straight bit (ax, ay)-(bx, by) walkable all along, building b's footprint aside (a way
+ * round it is laid afterwards) */
+function walkLine(ax: number, ay: number, bx: number, by: number, b: Building) {
+  const r = footprint(b) + SKIRT;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const n = Math.max(1, Math.ceil(Math.sqrt(dx * dx + dy * dy) / 0.1));
+  for (let i = 0; i <= n; i++) {
+    const x = ax + (dx * i) / n;
+    const y = ay + (dy * i) / n;
+    if (sq(x - b.x) + sq(y - b.y) < r * r) continue;
+    if (!walkable(x, y)) return false;
+  }
+  return true;
+}
+
+/** does the straight bit (ax, ay)-(bx, by) stay walkable where it passes building b (its gate) */
+function openThrough(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  b: Building,
+) {
+  const r = footprint(b) + BODY;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const n = Math.max(1, Math.ceil(Math.sqrt(dx * dx + dy * dy) / 0.1));
+  for (let i = 0; i <= n; i++) {
+    const x = ax + (dx * i) / n;
+    const y = ay + (dy * i) / n;
+    if (sq(x - b.x) + sq(y - b.y) < r * r && !walkable(x, y)) return false;
+  }
+  return true;
+}
+
+/**
+ * The way taken round the buildings (KAN-169): the mesh knows the land, not the posts, so a straight
+ * bit that cuts a footprint gets two points round it on the side it passes (the other when that side
+ * is water), and a point inside one is moved out onto its rim. No tiles: circles round centres.
+ */
+function skirt(pts: Tile[], sx: number, sy: number): Tile[] {
+  const out = pts.slice();
+  // a point inside a footprint (the goal on a post): out onto its rim, toward where the way comes from
+  for (let i = 0; i < out.length; i++) {
+    const b = buildingAt(out[i][0], out[i][1], SKIRT);
+    if (!b) continue;
+    const [fx0, fy0] = i ? out[i - 1] : [sx, sy];
+    // a point in a building's gate, on the road through it, stays (a bridge may start there); the
+    // way goes in through the gate's mouth nearest to where it comes from, unless it is in already
+    if (walkable(out[i][0], out[i][1])) {
+      if (openThrough(fx0, fy0, out[i][0], out[i][1], b)) continue;
+      const ms = gateMouths(b);
+      let bm = -1;
+      let bd = Infinity;
+      for (let k = 0; k < ms.length; k += 2) {
+        if (!walkable(ms[k], ms[k + 1])) continue;
+        if (!openThrough(ms[k], ms[k + 1], out[i][0], out[i][1], b)) continue;
+        // the nearest whose mouth it can walk straight to (round the building: not across the
+        // water to the planks' side); any other only when none is
+        let d = sq(ms[k] - fx0) + sq(ms[k + 1] - fy0);
+        if (!walkLine(fx0, fy0, ms[k], ms[k + 1], b)) d += 1e6;
+        // a mouth on the planks is for one coming off them
+        if (ground(fx0, fy0) && !ground(ms[k], ms[k + 1])) d += 1e6;
+        if (d < bd) {
+          bd = d;
+          bm = k;
+        }
+      }
+      if (bm >= 0) {
+        out.splice(i, 0, [ms[bm], ms[bm + 1]]);
+        i++;
+      }
+      continue;
+    }
+    const [fx, fy] = i ? out[i - 1] : [sx, sy];
+    let dx = out[i][0] - b.x;
+    let dy = out[i][1] - b.y;
+    let l = Math.sqrt(dx * dx + dy * dy);
+    if (l < 1e-6) {
+      dx = fx - b.x;
+      dy = fy - b.y;
+      l = Math.sqrt(dx * dx + dy * dy) || 1;
+    }
+    const r = (footprint(b) + SKIRT) * 1.05;
+    const p: Tile = [b.x + (dx / l) * r, b.y + (dy / l) * r];
+    if (walkable(p[0], p[1])) out[i] = p;
+  }
+  let ax = sx;
+  let ay = sy;
+  let added = 0;
+  // the buildings a bit no longer looks at: those its detour already goes round
+  const done = new Map<Tile, Set<Building>>();
+  for (let i = 0; i < out.length && added < SKIRTS; i++) {
+    const [bx, by] = out[i];
+    // from inside a building (in its gate) out through its closed side: by the gate's mouth
+    // nearest to where it goes instead
+    const inB = buildingAt(ax, ay, BODY);
+    if (
+      inB &&
+      !done.get(out[i])?.has(inB) &&
+      !openThrough(ax, ay, bx, by, inB)
+    ) {
+      const ms = gateMouths(inB);
+      let bm = -1;
+      let bd = Infinity;
+      for (let k = 0; k < ms.length; k += 2) {
+        if (!walkable(ms[k], ms[k + 1])) continue;
+        if (!openThrough(ax, ay, ms[k], ms[k + 1], inB)) continue;
+        let d = sq(ms[k] - bx) + sq(ms[k + 1] - by);
+        if (!walkLine(ms[k], ms[k + 1], bx, by, inB)) d += 1e6;
+        if (ground(bx, by) && !ground(ms[k], ms[k + 1])) d += 1e6;
+        if (d < bd) {
+          bd = d;
+          bm = k;
+        }
+      }
+      added++;
+      if (bm >= 0) {
+        const m: Tile = [ms[bm], ms[bm + 1]];
+        for (const q of [m, out[i]]) {
+          const s = done.get(q) ?? new Set<Building>();
+          s.add(inB);
+          done.set(q, s);
+        }
+        out.splice(i, 0, m);
+        i--;
+        continue;
+      }
+    }
+    // a bit through a building's gate (along its road) passes; any other cut gets a detour
+    const skip = new Set(done.get(out[i]));
+    let hit = buildingAcross(ax, ay, bx, by, SKIRT, skip);
+    while (hit && openThrough(ax, ay, bx, by, hit.b)) {
+      skip.add(hit.b);
+      hit = buildingAcross(ax, ay, bx, by, SKIRT, skip);
+    }
+    if (!hit) {
+      ax = bx;
+      ay = by;
+      continue;
+    }
+    const c = hit.b;
+    const R = (footprint(c) + SKIRT) * SKIRT_OUT;
+    const sdx = bx - ax;
+    const sdy = by - ay;
+    const sl = Math.sqrt(sdx * sdx + sdy * sdy) || 1;
+    const ux = sdx / sl;
+    const uy = sdy / sl;
+    // the side the bit passes the centre on (its left when it heads straight at it)
+    let nx = ax + sdx * hit.t - c.x;
+    let ny = ay + sdy * hit.t - c.y;
+    let nl = Math.sqrt(nx * nx + ny * ny);
+    if (nl < 1e-6) {
+      nx = uy;
+      ny = -ux;
+      nl = 1;
+    }
+    nx /= nl;
+    ny /= nl;
+    const round = (s: number): Tile[] | null => {
+      const pts2: Tile[] = [];
+      for (const k of [-0.7, 0.7]) {
+        const qx = nx * s + ux * k;
+        const qy = ny * s + uy * k;
+        const ql = Math.sqrt(qx * qx + qy * qy);
+        const p: Tile = [c.x + (qx / ql) * R, c.y + (qy / ql) * R];
+        if (!walkable(p[0], p[1])) return null;
+        pts2.push(p);
+      }
+      return pts2;
+    };
+    const det = round(1) ?? round(-1);
+    added++;
+    if (!det) {
+      ax = bx;
+      ay = by;
+      continue;
+    }
+    // look at the new bits again (another building may stand by this one), not at this one
+    for (const q of [...det, out[i]]) {
+      const s = done.get(q) ?? new Set<Building>();
+      s.add(c);
+      done.set(q, s);
+    }
+    out.splice(i, 0, ...det);
+    i--;
+  }
+  return out;
 }
 
 /**

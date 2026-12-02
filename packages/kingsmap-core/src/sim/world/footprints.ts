@@ -1,0 +1,243 @@
+/**
+ * Buildings' footprints and the clearings round them (KAN-169): no tiles. A building is a circle
+ * (config: FOOTPRINT) round its centre (b.x, b.y); troops never stand inside one, nothing is built
+ * into one, and the forest within its clearing (World.clearings) is cut: plain ground for pace and
+ * yield, no trees on the map. The live footprints are filed by 4-tile buckets, filed again when the
+ * buildings change (buildingsChanged).
+ */
+import type { Building } from './types';
+import { BODY, CLEARING, FOOTPRINT } from '../config/buildings';
+import { G, matchState, terrainMap } from '../state';
+import { roadRoute } from '../systems/roads';
+import { sq } from '../util/geometry';
+
+/** a building's footprint radius, tiles (a post's by its specialisation) */
+export const footprint = (b: Building) =>
+  b.type === 'hq' ? FOOTPRINT.hq : FOOTPRINT[b.spec ?? 'depot'];
+
+/** the widest pad a look by bucket answers (buildingAt): a wider one looks at every building */
+const PAD_MAX = 2;
+
+/** the bucket of a point (4 tiles a side) */
+const key = (x: number, y: number) =>
+  (Math.floor(y / 4) + 1) * 4096 + Math.floor(x / 4) + 1;
+
+let filedFor: Building[] | null = null;
+let filedCount = -1;
+let filed = new Map<number, Building[]>();
+/** counts the times the footprints were filed: what is built from them (the road nodes) is rebuilt
+ * when it moves on */
+let rev = 0;
+let filedSig = 0;
+
+/** the buildings changed (built, specialised, fallen): file their footprints again on the next look */
+export function buildingsChanged() {
+  filedFor = null;
+}
+
+/** the footprints' revision (see rev): equal while they stay the same */
+export function footprintsRev() {
+  index();
+  return rev;
+}
+
+function index() {
+  const bs = G.buildings;
+  if (filedFor === bs && filedCount === bs.length) return filed;
+  filed = new Map();
+  // what the footprints are (their centres and sizes): the revision moves on only when it changes
+  let sig = 0;
+  for (const b of bs) {
+    if (b.dead) continue;
+    sig = (Math.imul(sig, 31) + Math.floor(b.x * 64)) | 0;
+    sig = (Math.imul(sig, 31) + Math.floor(b.y * 64)) | 0;
+    sig = (Math.imul(sig, 31) + Math.floor(footprint(b) * 64)) | 0;
+    // filed under every bucket a padded look may reach it from
+    const r = footprint(b) + PAD_MAX;
+    for (let y = Math.floor((b.y - r) / 4); y <= Math.floor((b.y + r) / 4); y++)
+      for (
+        let x = Math.floor((b.x - r) / 4);
+        x <= Math.floor((b.x + r) / 4);
+        x++
+      ) {
+        const k = (y + 1) * 4096 + x + 1;
+        const a = filed.get(k);
+        if (a) a.push(b);
+        else filed.set(k, [b]);
+      }
+  }
+  filedFor = bs;
+  filedCount = bs.length;
+  if (sig !== filedSig) rev++;
+  filedSig = sig;
+  return filed;
+}
+
+/** the live building whose footprint (grown by `pad`) holds (x, y), or null */
+export function buildingAt(x: number, y: number, pad = 0): Building | null {
+  if (!G || !G.buildings) return null;
+  const all = index();
+  for (const b of pad > PAD_MAX ? G.buildings : (all.get(key(x, y)) ?? [])) {
+    if (b.dead) continue;
+    const r = footprint(b) + pad;
+    const dx = x - b.x;
+    const dy = y - b.y;
+    if (dx * dx + dy * dy < r * r) return b;
+  }
+  return null;
+}
+
+/** the live building nearest to (x, y) whose footprint lies within `reach` of it, or null */
+export function buildingNear(x: number, y: number, reach: number) {
+  let best: Building | null = null;
+  let bd = Infinity;
+  for (const b of G.buildings) {
+    if (b.dead) continue;
+    const d =
+      Math.sqrt((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y)) - footprint(b);
+    if (d <= reach && d < bd) {
+      bd = d;
+      best = b;
+    }
+  }
+  return best;
+}
+
+/** clears the ground round a building: its footprint and CLEARING beyond (World.clearings) */
+export function clearRound(b: Building) {
+  G.clearings.push(b.x, b.y, footprint(b) + CLEARING);
+}
+
+/** is (x, y) in a clearing (the forest there is cut) */
+export function cleared(x: number, y: number) {
+  const c = G && G.clearings;
+  if (!c) return false;
+  for (let i = 0; i < c.length; i += 3) {
+    const dx = x - c[i];
+    const dy = y - c[i + 1];
+    if (dx * dx + dy * dy < c[i + 2] * c[i + 2]) return true;
+  }
+  return false;
+}
+
+/**
+ * The live building whose footprint (grown by `pad`) the straight bit (ax, ay)-(bx, by) cuts
+ * nearest its start, with how far along (0..1) the bit comes nearest its centre; a footprint that
+ * already holds the start does not count (the walker steps out of it on its own)
+ */
+export function buildingAcross(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  pad: number,
+  skip?: ReadonlySet<Building>,
+): { b: Building; t: number } | null {
+  if (!G || !G.buildings) return null;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  let best: { b: Building; t: number } | null = null;
+  for (const b of G.buildings) {
+    if (b.dead || skip?.has(b)) continue;
+    const r = footprint(b) + pad;
+    if (sq(ax - b.x) + sq(ay - b.y) < r * r) continue;
+    let t = l2 ? ((b.x - ax) * dx + (b.y - ay) * dy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    if (sq(ax + dx * t - b.x) + sq(ay + dy * t - b.y) >= r * r) continue;
+    if (!best || t < best.t) best = { b, t };
+  }
+  return best;
+}
+
+/** a road leaves a building through a gate this wide each side of its line, tiles */
+const GATE_HALF = 0.45;
+
+/** each building's gates: the bits of its roads inside its footprint (x0, y0, x1, y1 each) */
+let gates = new Map<Building, number[]>();
+let gatesFor = '';
+
+/** the straight bits of building b's roads from its centre out of its footprint (and BODY beyond),
+ * each with its run straight back out the other side */
+function gatesOf(b: Building): number[] {
+  const at = matchState.mapRev + ':' + footprintsRev();
+  if (at !== gatesFor) {
+    gates = new Map();
+    gatesFor = at;
+  }
+  let g = gates.get(b);
+  if (g) return g;
+  g = [];
+  const R = footprint(b) + BODY + 0.1;
+  for (const l of G.links) {
+    if (l.a !== b && l.b !== b) continue;
+    const route = roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
+    const pts = l.a === b ? route : route.slice().reverse();
+    // and straight on through the yard and out at its back: a road's end is open both ways
+    const dx = pts[1][0] - b.x;
+    const dy = pts[1][1] - b.y;
+    const dl = Math.sqrt(dx * dx + dy * dy) || 1;
+    g.push(b.x, b.y, b.x - (dx / dl) * R * 1.2, b.y - (dy / dl) * R * 1.2);
+    for (let i = 1; i < pts.length; i++) {
+      g.push(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+      if (sq(pts[i][0] - b.x) + sq(pts[i][1] - b.y) >= R * R) break;
+    }
+  }
+  gates.set(b, g);
+  return g;
+}
+
+/**
+ * Is (x, y), inside building b's footprint, in one of its gates: on a road through it. Roads run
+ * from post to post through their yards, so troops pass a post along its roads (a bridge's planks
+ * may start right by a post on the shore); the rest of the footprint stays closed.
+ */
+export function inGate(b: Building, x: number, y: number) {
+  const g = gatesOf(b);
+  for (let i = 0; i < g.length; i += 4) {
+    const ax = g[i];
+    const ay = g[i + 1];
+    const dx = g[i + 2] - ax;
+    const dy = g[i + 3] - ay;
+    const l2 = dx * dx + dy * dy;
+    let t = l2 ? ((x - ax) * dx + (y - ay) * dy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    if (sq(ax + dx * t - x) + sq(ay + dy * t - y) <= GATE_HALF * GATE_HALF)
+      return true;
+  }
+  return false;
+}
+
+/** is (x, y) closed by a building: inside a footprint (grown by `pad`) and not in its gate */
+export function shutAt(x: number, y: number, pad: number) {
+  const b = buildingAt(x, y, pad);
+  return b !== null && !inGate(b, x, y);
+}
+
+/**
+ * Where building b's gates open out of it: on each of its roads, the point just outside its
+ * footprint (and a body's room), x, y each. A way to a point inside a gate goes in through one.
+ */
+export function gateMouths(b: Building): number[] {
+  const g = gatesOf(b);
+  const R = footprint(b) + BODY + 0.05;
+  const out: number[] = [];
+  for (let i = 0; i < g.length; i += 4) {
+    const ax = g[i];
+    const ay = g[i + 1];
+    const bx = g[i + 2];
+    const by = g[i + 3];
+    const da = sq(ax - b.x) + sq(ay - b.y);
+    const db = sq(bx - b.x) + sq(by - b.y);
+    if (da >= R * R || db < R * R) continue;
+    // where the bit crosses the circle R (from inside a to outside b)
+    const dx = bx - ax;
+    const dy = by - ay;
+    const A = dx * dx + dy * dy;
+    const B = 2 * ((ax - b.x) * dx + (ay - b.y) * dy);
+    const C = da - R * R;
+    const t = (-B + Math.sqrt(B * B - 4 * A * C)) / (2 * A);
+    out.push(ax + dx * t, ay + dy * t);
+  }
+  return out;
+}

@@ -129,7 +129,9 @@ function driver(sc: Scenario) {
       for (const [seat, it] of intents.get(n) ?? [])
         game.apply(
           seat,
-          it.t === 'move' ? { ...it, x: it.x + 0.5, y: it.y + 0.5 } : it,
+          it.t === 'move' || it.t === 'build' || it.t === 'sabotage'
+            ? { ...it, x: it.x + 0.5, y: it.y + 0.5 }
+            : it,
         );
       game.step();
       if ((n + 1) % fixture.every === 0) {

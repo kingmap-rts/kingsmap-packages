@@ -50,7 +50,7 @@ function squads(game: Game, seat: number, n: number) {
   const hq = game.world.players[seat].hq;
   const us: Unit[] = [];
   for (let i = 0; us.length < n && i < 200; i++) {
-    const x = hq.x + 0.5 + (i % 6) * 1.1 - 2.5;
+    const x = hq.x + (i % 6) * 1.1 - 2.5;
     const y = hq.y + 2 + Math.floor(i / 6) * 1.1;
     if (!walkable(x | 0, y | 0)) continue;
     const u = addUnit('inf', seat, x, y);

@@ -36,12 +36,7 @@ export function repairRate(
 export function repairTick(dt: number) {
   for (const b of G.buildings) {
     if (b.dead || b.hp >= b.maxhp || b.owner < 0) continue;
-    const r = repairRate(
-      b.x + 0.5,
-      b.y + 0.5,
-      b.owner,
-      G.t - b.lastHit > REPAIR_CALM,
-    );
+    const r = repairRate(b.x, b.y, b.owner, G.t - b.lastHit > REPAIR_CALM);
     if (r > 0) b.hp = Math.min(b.maxhp, b.hp + r * dt);
   }
 }

@@ -32,6 +32,8 @@ function battle(
   });
   const G = game.world;
   for (const p of G.players) if (p.id > 1) p.alive = false;
+  // their castles too: open ground for the fight (a castle's footprint is no ground to stand on)
+  for (const b of G.buildings) if (b.owner > 1) b.dead = true;
   // the starting soldiers stay single now (KAN-39) and would wander into the fight: clear them
   for (const u of G.units) G.byId.delete(u.id);
   G.units.length = 0;

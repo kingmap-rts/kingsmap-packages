@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGame, rules } from '../src/index';
 import { computeTerritory } from '../src/sim/systems/network';
-import { addBuilding } from '../src/sim/world/entities';
+import { addPost } from './support/post';
 
 const { MAP_W } = rules;
 
@@ -22,7 +22,7 @@ describe('territory', () => {
     };
     const before = ownBy(1);
     // an enemy post right next to kingdom 1's castle, already in the network
-    const b = addBuilding('depot', 0, h1.x + 9, h1.y);
+    const b = addPost('depot', 0, h1.x + 9, h1.y);
     b.linked = true;
     computeTerritory();
     const after = ownBy(1);
@@ -45,12 +45,12 @@ describe('territory', () => {
     const game = createGame({ seed: 8, headless: true, humans: { 0: 'me' } });
     const G = game.world;
     const h = G.players[2].hq;
-    const a = addBuilding('depot', 3, h.x + 20, h.y);
+    const a = addPost('depot', 3, h.x + 20, h.y);
     a.linked = true;
     computeTerritory();
     const mid = h.x + 16;
     const o1 = rules.ownerAt(G, mid + 0.5, h.y + 0.5);
-    const b = addBuilding('depot', 4, h.x + 14, h.y);
+    const b = addPost('depot', 4, h.x + 14, h.y);
     b.linked = true;
     computeTerritory();
     expect(rules.ownerAt(G, mid + 0.5, h.y + 0.5)).toBe(o1);
@@ -61,10 +61,10 @@ describe('territory', () => {
     const G = game.world;
     const h = G.players[0].hq;
     computeTerritory();
-    // the castle's claim: radius sqrt(8² + 0.5) round the middle of its tile
+    // the castle's claim: radius sqrt(8² + 0.5) round its centre
     const r = Math.sqrt(64 + 0.5);
-    const cx = h.x + 0.5;
-    const cy = h.y + 0.5;
+    const cx = h.x;
+    const cy = h.y;
     for (let a = 0; a < 64; a++) {
       const ux = Math.cos((a / 64) * Math.PI * 2);
       const uy = Math.sin((a / 64) * Math.PI * 2);

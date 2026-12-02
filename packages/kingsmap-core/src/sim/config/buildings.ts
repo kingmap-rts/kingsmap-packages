@@ -74,3 +74,28 @@ export const REPAIR_CREW_MAX = 3;
 /** repair crews (perk): a building left alone this long (s) mends itself this fast (health a second) */
 export const REPAIR_CALM = 8;
 export const REPAIR_SELF = 2;
+
+/**
+ * Every building's footprint (KAN-169): a circle round its centre, as wide as its picture stands on
+ * the ground, tiles. Troops walk round it, nothing is built into it, and the trees within it and
+ * CLEARING beyond are cut when it is built (the post's grows with its specialisation).
+ */
+export const FOOTPRINT: Record<'hq' | 'depot' | SpecType, number> = {
+  hq: 1.1,
+  depot: 0.7,
+  forge: 0.8,
+  barracks: 0.8,
+  fort: 0.95,
+};
+
+/** the trees and rocks are cleared this far beyond a building's footprint, tiles */
+export const CLEARING = 0.9;
+
+/** two buildings' footprints keep at least this far apart, tiles (troops pass between) */
+export const BUILD_GAP = 0.6;
+
+/** a production site keeps this much room round its centre clear of buildings, tiles */
+export const SITE_ROOM = 0.6;
+
+/** a unit's body round its point: how near a building's footprint it may stand, tiles */
+export const BODY = 0.25;

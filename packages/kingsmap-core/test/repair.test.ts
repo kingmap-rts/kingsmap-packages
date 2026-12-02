@@ -5,9 +5,10 @@ import { Lockstep } from '@kingmap-rts/kingsmap-types';
 import { createGame, rules, type Game } from '../src/index';
 import type { Building, Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { terrainMap } from '../src/sim/state';
+import { addPost } from './support/post';
 
 const { BUILDER_REPAIR, REPAIR_CALM, REPAIR_SELF, REPAIR_CREW_MAX } = rules;
 
@@ -24,11 +25,11 @@ function field(): { game: Game; post: Building } {
   for (const u of G.units) u.dead = true;
   for (const p of G.players) if (p.id > 1) p.alive = false;
   for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
-  G.players[0].hq.x = 20;
-  G.players[0].hq.y = 40;
-  G.players[1].hq.x = 90;
-  G.players[1].hq.y = 40;
-  const post = addBuilding('depot', 0, 28, 40);
+  G.players[0].hq.x = 20.5;
+  G.players[0].hq.y = 40.5;
+  G.players[1].hq.x = 90.5;
+  G.players[1].hq.y = 40.5;
+  const post = addPost('depot', 0, 28, 40);
   recomputeNetwork();
   post.hp = post.maxhp / 2;
   post.lastHit = G.t;

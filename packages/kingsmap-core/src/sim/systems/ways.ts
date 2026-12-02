@@ -22,6 +22,8 @@ import {
   NAV_R,
 } from '../world/navmesh';
 import { openLine } from '../world/terrain';
+import { BODY } from '../config/buildings';
+import { footprintsRev, shutAt } from '../world/footprints';
 import { bridgeStands, laneGeometry, onStrip } from './bridges';
 import { roadRoute } from './roads';
 
@@ -35,6 +37,8 @@ const ATTACH = 1.2;
 export interface Ways {
   /** Match.mapRev these were built at */
   rev: number;
+  /** and the footprints' revision (footprintsRev): no node stands inside a building */
+  fp: number;
   /** the standing roads' segments, x0, y0, x1, y1 each (tiles) */
   seg: number[];
   /** tile → the segments passing within ROAD_HALF of it (a lookup) */
@@ -106,12 +110,11 @@ function build(): Ways {
   };
   for (const l of G.links) {
     if (!bridgeStands(l)) continue;
-    const pts = roadRoute(
-      terrainMap,
-      [l.a.x + 0.5, l.a.y + 0.5],
-      [l.b.x + 0.5, l.b.y + 0.5],
-    );
-    let prev = node(pts[0][0], pts[0][1]);
+    const pts = roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
+    // a road runs from post to post through their gates (footprints.ts: inGate); a node in a
+    // footprint off the road's line (a bend) is left out
+    const off = (px: number, py: number) => shutAt(px, py, BODY);
+    let prev = off(pts[0][0], pts[0][1]) ? -1 : node(pts[0][0], pts[0][1]);
     for (let s = 1; s < pts.length; s++) {
       const [ax, ay] = pts[s - 1];
       const [bx, by] = pts[s];
@@ -136,11 +139,14 @@ function build(): Ways {
       }
       const steps = Math.max(1, Math.ceil(len / NODE_STEP));
       for (let i = 1; i <= steps; i++) {
-        const cur = node(
-          i === steps ? bx : ax + ((bx - ax) * i) / steps,
-          i === steps ? by : ay + ((by - ay) * i) / steps,
-        );
-        join(prev, cur);
+        const px = i === steps ? bx : ax + ((bx - ax) * i) / steps;
+        const py = i === steps ? by : ay + ((by - ay) * i) / steps;
+        if (off(px, py)) {
+          prev = -1;
+          continue;
+        }
+        const cur = node(px, py);
+        if (prev >= 0) join(prev, cur);
         prev = cur;
       }
     }
@@ -276,6 +282,7 @@ function build(): Ways {
   }
   return {
     rev: matchState.mapRev,
+    fp: footprintsRev(),
     seg,
     segAt,
     x,
@@ -293,7 +300,7 @@ function build(): Ways {
 /** the active match's roads as they stand now */
 export function ways(): Ways {
   const w = waysOf.get(matchState);
-  if (w && w.rev === matchState.mapRev) return w;
+  if (w && w.rev === matchState.mapRev && w.fp === footprintsRev()) return w;
   const nw = build();
   waysOf.set(matchState, nw);
   return nw;

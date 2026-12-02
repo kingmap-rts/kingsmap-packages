@@ -78,8 +78,7 @@ export function wagonTick(u: Unit, dt: number) {
   if (wagonLoad(u) >= 2 * WAGON_CAP * nn - 0.01) return;
   for (const b of G.buildings) {
     if (b.dead || b.owner !== u.owner || !isDepot(b) || !b.linked) continue;
-    if (Math.abs(b.x + 0.5 - u.x) > 1.8 || Math.abs(b.y + 0.5 - u.y) > 1.8)
-      continue;
+    if (Math.abs(b.x - u.x) > 1.8 || Math.abs(b.y - u.y) > 1.8) continue;
     const st = Math.min(
       WAGON_LOAD * nn * dt,
       WAGON_CAP * nn - cargo.steel,
@@ -110,8 +109,7 @@ export function banditLoot(u: Unit, dt: number) {
   if (carried > 0) {
     for (const b of G.buildings) {
       if (b.dead || b.owner !== u.owner || !isDepot(b) || !b.linked) continue;
-      if (Math.abs(b.x + 0.5 - u.x) > 1.8 || Math.abs(b.y + 0.5 - u.y) > 1.8)
-        continue;
+      if (Math.abs(b.x - u.x) > 1.8 || Math.abs(b.y - u.y) > 1.8) continue;
       const p = G.players[u.owner];
       const bag = u.bag!; // carried > 0
       if (b.type === 'hq')
@@ -142,8 +140,7 @@ export function banditLoot(u: Unit, dt: number) {
   if (carried < bagCap) {
     for (const b of G.buildings) {
       if (b.dead || !hostile(u.owner, b.owner) || b.type !== 'depot') continue;
-      if (Math.abs(b.x + 0.5 - u.x) > 1.6 || Math.abs(b.y + 0.5 - u.y) > 1.6)
-        continue;
+      if (Math.abs(b.x - u.x) > 1.6 || Math.abs(b.y - u.y) > 1.6) continue;
       let room = Math.min(bagCap - carried, PLUNDER_RATE * (u.n || 1) * dt);
       if (room <= 0) break;
       if (!u.bag) u.bag = { wood: 0, ore: 0, steel: 0, food: 0, crystal: 0 };
@@ -157,7 +154,7 @@ export function banditLoot(u: Unit, dt: number) {
       if (lootCarried(u) >= bagCap - 0.01) {
         const h = nearestLinkedDepot(u.owner, u.x, u.y);
         if (h && !u.ftgt) {
-          orderMove([u], h.x + 0.5, h.y + 0.5, 'move');
+          orderMove([u], h.x, h.y, 'move');
           u.job = 'return';
           u.jobUntil = G.t + 60;
           notify(u.owner, msg('notice.banditReturning'));

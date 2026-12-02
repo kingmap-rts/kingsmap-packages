@@ -131,13 +131,13 @@ export function cleanIntent(x: any): Intent | null {
         : null;
     case 'sabotage':
       return ids(x.ids) && roadKey(x.road) && num(x.x) && num(x.y)
-        ? { t: 'sabotage', ids: x.ids, road: x.road, x: x.x | 0, y: x.y | 0 }
+        ? { t: 'sabotage', ids: x.ids, road: x.road, x: at(x.x), y: at(x.y) }
         : null;
     case 'stop':
       return ids(x.ids) ? { t: 'stop', ids: x.ids } : null;
     case 'build':
       return num(x.x) && num(x.y)
-        ? { t: 'build', x: x.x | 0, y: x.y | 0 }
+        ? { t: 'build', x: at(x.x), y: at(x.y) }
         : null;
     case 'train':
       return oneOf(UNIT_TYPES, x.type) ? { t: 'train', type: x.type } : null;

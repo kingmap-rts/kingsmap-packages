@@ -1,4 +1,5 @@
 /** Targeting, shooting, damage, death and elimination. */
+import { buildingsChanged, footprint } from '../world/footprints';
 import { Color } from '@kingmap-rts/kingsmap-types';
 import type { Building, Entity, Unit } from '../world/types';
 import { RESOURCES } from '../config/economy';
@@ -9,7 +10,7 @@ import { hostile } from './diplomacy';
 import { findPath, walkWithin } from './pathfinding';
 import { takeable } from './capture';
 import { taskLive } from './sabotage';
-import { dist, segmentDist, tileIndex, vecLen } from '../util/geometry';
+import { dist, segmentDist, vecLen } from '../util/geometry';
 import { openLine, walkable } from '../world/terrain';
 import { laneDir, onLineOf } from './bridges';
 import { rand } from '../util/rng';
@@ -58,7 +59,7 @@ export function kill(e: Entity, silent?: boolean, by?: number) {
       color: G.players[e.owner].color,
     });
   if (e.kind === 'b') {
-    G.bAt[tileIndex(e.x, e.y)] = -1;
+    buildingsChanged();
     if (e.type === 'hq') eliminate(e.owner, by);
     G.netT = 0;
   }
@@ -74,15 +75,15 @@ export function eliminate(pid: number, by?: number) {
   for (const b of G.buildings)
     if (b.owner === pid && !b.dead) {
       G.fx.push({
-        x: b.x + 0.5,
-        y: b.y + 0.5,
+        x: b.x,
+        y: b.y,
         t: 0,
         dur: 1.2,
         r: 1.4,
         color: p.color,
       });
       b.dead = true;
-      G.bAt[tileIndex(b.x, b.y)] = -1;
+      buildingsChanged();
     }
   for (const u of G.units) if (u.owner === pid) kill(u, true);
   for (const c of G.convoys) if (c.owner === pid) kill(c, true);
@@ -123,10 +124,19 @@ const ORDER_SLACK = 30;
  * nor takes an order against it, instead of pressing into the water in front of it. Units that shoot
  * always can.
  */
+/** where u strikes t at: its centre, or for a building the edge of its footprint facing u */
+function strikeAt(u: Unit, t: Entity): [number, number] {
+  if (t.kind !== 'b') return [t.x, t.y];
+  const dx = u.x - t.x;
+  const dy = u.y - t.y;
+  const l = Math.sqrt(dx * dx + dy * dy) || 1;
+  const r = footprint(t) + 0.3;
+  return [t.x + (dx / l) * r, t.y + (dy / l) * r];
+}
+
 export function wayTo(u: Unit, t: Entity, ordered: boolean): boolean {
   if (!melee(u)) return true;
-  const tx = centerX(t);
-  const ty = centerY(t);
+  const [tx, ty] = strikeAt(u, t);
   if (openLine(u.x, u.y, tx, ty)) return true;
   const d = dist(u.x, u.y, tx, ty);
   const cap = ordered
@@ -137,7 +147,7 @@ export function wayTo(u: Unit, t: Entity, ordered: boolean): boolean {
 
 /** a melee unit u reaches t from where it stands only with no water or mountain between them */
 export const bladeLine = (u: Unit, t: Entity) =>
-  !melee(u) || openLine(u.x, u.y, centerX(t), centerY(t));
+  !melee(u) || openLine(u.x, u.y, ...strikeAt(u, t));
 
 /**
  * The four sides of a foe a melee unit fights from: front, left flank, right flank, rear. They are
@@ -602,9 +612,8 @@ export function acquireTarget(u: Unit) {
     let bdd = S.range + 0.4;
     for (const b of G.buildings) {
       if (b.dead || b.id === u.capB || !hostile(u.owner, b.owner)) continue;
-      if (Math.abs(b.x + 0.5 - u.x) > bdd || Math.abs(b.y + 0.5 - u.y) > bdd)
-        continue;
-      const e = dist(b.x + 0.5, b.y + 0.5, u.x, u.y);
+      if (Math.abs(b.x - u.x) > bdd || Math.abs(b.y - u.y) > bdd) continue;
+      const e = dist(b.x, b.y, u.x, u.y);
       if (e < bdd) {
         bdd = e;
         bb = b;

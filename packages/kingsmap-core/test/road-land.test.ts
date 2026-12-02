@@ -3,13 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { createGame, rules, type Game } from '../src/index';
 import type { Building } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding } from '../src/sim/world/entities';
+
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { roadRoute } from '../src/sim/systems/roads';
 import { sampleField } from '../src/sim/world/field';
 import { mountainOf } from '../src/sim/world/navmesh';
 import { terrainChanged } from '../src/sim/world/terrain';
 import { terrainMap } from '../src/sim/state';
+import { addPost } from './support/post';
 
 const { MAP_W } = rules;
 
@@ -24,9 +25,10 @@ function emptyField(): { game: Game; h0: Building; h1: Building } {
   return { game, h0: G.players[0].hq, h1: G.players[1].hq };
 }
 
+/** a building moved onto the tile (x, y): its centre (KAN-169) */
 const place = (b: Building, x: number, y: number) => {
-  b.x = x;
-  b.y = y;
+  b.x = x + 0.5;
+  b.y = y + 0.5;
 };
 
 const linkOf = (game: Game, a: Building, b: Building) =>
@@ -40,9 +42,9 @@ function wedge() {
   place(h0, 20, 40);
   place(h1, 32, 51);
   // older than the posts it cuts, so its land is there first
-  const w = addBuilding('depot', 1, 32, 44);
-  const a1 = addBuilding('depot', 0, 28, 40);
-  const a2 = addBuilding('depot', 0, 37, 40);
+  const w = addPost('depot', 1, 32, 44);
+  const a1 = addPost('depot', 0, 28, 40);
+  const a2 = addPost('depot', 0, 37, 40);
   recomputeNetwork();
   return { game, h0, h1, w, a1, a2 };
 }
@@ -54,11 +56,7 @@ describe('roads through foreign land', () => {
     expect(w.linked).toBe(true);
     expect(a1.linked).toBe(true);
     // the road a1–a2 really runs over seat 1's land
-    const route = roadRoute(
-      terrainMap,
-      [a1.x + 0.5, a1.y + 0.5],
-      [a2.x + 0.5, a2.y + 0.5],
-    );
+    const route = roadRoute(terrainMap, [a1.x, a1.y], [a2.x, a2.y]);
     let over = false;
     for (let i = 1; i < route.length; i++)
       for (let k = 0; k <= 20; k++) {
@@ -70,7 +68,7 @@ describe('roads through foreign land', () => {
     expect(linkOf(game, a1, a2)?.blocked).toBe(true);
     expect(a2.linked).toBe(false);
     expect(Object.values(a2.yld).every(v => v === 0)).toBe(true);
-    expect(rules.ownerAt(G, a2.x + 0.5, a2.y + 0.5)).not.toBe(0);
+    expect(rules.ownerAt(G, a2.x, a2.y)).not.toBe(0);
   });
 
   it('when the wedge is gone the posts are linked again', () => {
@@ -142,10 +140,10 @@ describe('roads through foreign land', () => {
     // The older posts claim first: b2 < a2 < a1 < b1.
     place(h0, 57, 40);
     place(h1, 30, 38);
-    const b2 = addBuilding('depot', 1, 44, 44);
-    const a2 = addBuilding('depot', 0, 40, 40);
-    const a1 = addBuilding('depot', 0, 49, 40);
-    const b1 = addBuilding('depot', 1, 38, 38);
+    const b2 = addPost('depot', 1, 44, 44);
+    const a2 = addPost('depot', 0, 40, 40);
+    const a1 = addPost('depot', 0, 49, 40);
+    const b1 = addPost('depot', 1, 38, 38);
     const snap = () =>
       JSON.stringify({
         linked: [a1, a2, b1, b2].map(b => b.linked),

@@ -49,7 +49,11 @@ export {
   REPAIR_CREW_MAX,
   REPAIR_CALM,
   REPAIR_SELF,
+  FOOTPRINT,
+  CLEARING,
 } from './sim/config/buildings';
+// buildings at points (KAN-169): each a circle round its centre, the forest cut round it
+export { footprint } from './sim/world/footprints';
 
 // ---- soldier-level melee ----
 export { SOLDIER_R, REACH, STAND, WIND, FORM } from './sim/config/soldiers';

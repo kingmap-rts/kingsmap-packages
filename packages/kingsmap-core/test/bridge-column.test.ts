@@ -5,11 +5,13 @@ import { describe, expect, it } from 'vitest';
 import { createGame, rules, type Game } from '../src/index';
 import type { Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { laneEnds, onLane } from '../src/sim/systems/bridges';
 import { terrainMap } from '../src/sim/state';
-import { onLand, terrainChanged } from '../src/sim/world/terrain';
+import { terrainChanged } from '../src/sim/world/terrain';
+import { addPost } from './support/post';
+import { offGround } from './support/ground';
 
 const { MAP_W } = rules;
 
@@ -34,12 +36,12 @@ function river(
   for (let y = 10; y < 70; y++)
     for (let x = x0; x <= x1; x++) terrainMap[y * MAP_W + x] = Terrain.Water;
   terrainChanged();
-  G.players[0].hq.x = 20;
-  G.players[0].hq.y = 40;
-  G.players[1].hq.x = 70;
-  G.players[1].hq.y = 40;
-  addBuilding('depot', 0, a[0], a[1]);
-  addBuilding('depot', 0, b[0], b[1]);
+  G.players[0].hq.x = 20.5;
+  G.players[0].hq.y = 40.5;
+  G.players[1].hq.x = 70.5;
+  G.players[1].hq.y = 40.5;
+  addPost('depot', 0, a[0], a[1]);
+  addPost('depot', 0, b[0], b[1]);
   recomputeNetwork();
   expect(laneEnds().length).toBeGreaterThan(0);
   return game;
@@ -62,7 +64,7 @@ function block(x: number, y: number, cols: number, rows: number, n: number) {
 }
 
 /** off the land itself: on a bridge's planks (or in the water) */
-const wet = (u: Unit) => !onLand(u.x, u.y);
+const wet = (u: Unit) => offGround(u.x, u.y);
 
 /** steps until every group is done; the seconds it took, or fails naming who is left behind */
 function cross(

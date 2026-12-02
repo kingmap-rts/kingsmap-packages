@@ -18,7 +18,7 @@ export function fireRainTick(dt: number) {
   for (const z of G.zones) {
     for (const b of G.buildings) {
       if (b.dead || !hostile(z.owner, b.owner)) continue;
-      if (dist(b.x + 0.5, b.y + 0.5, z.x, z.y) <= z.r)
+      if (dist(b.x, b.y, z.x, z.y) <= z.r)
         hit(b, 20 * dt, z.owner, z.x, z.y - 3);
     }
     for (const u of G.units) {
@@ -120,14 +120,7 @@ export function cast(p: Player, x: number, y: number): GameMessage | null {
       let bd = 3.5;
       for (const l of G.links) {
         if (l.owner !== p.id) continue;
-        const d = segmentDist(
-          x,
-          y,
-          l.a.x + 0.5,
-          l.a.y + 0.5,
-          l.b.x + 0.5,
-          l.b.y + 0.5,
-        );
+        const d = segmentDist(x, y, l.a.x, l.a.y, l.b.x, l.b.y);
         if (d < bd) {
           bd = d;
           best = l;
@@ -156,8 +149,8 @@ export function cast(p: Player, x: number, y: number): GameMessage | null {
       let n = 0;
       for (const l of G.links) {
         if (!hostile(p.id, l.owner)) continue;
-        const mx = (l.a.x + l.b.x) / 2 + 0.5;
-        const my = (l.a.y + l.b.y) / 2 + 0.5;
+        const mx = (l.a.x + l.b.x) / 2;
+        const my = (l.a.y + l.b.y) / 2;
         if (dist(mx, my, x, y) <= 8) {
           G.sab.set(l.key, Math.max(G.sab.get(l.key) || 0, G.t + 20));
           n++;
@@ -182,7 +175,7 @@ export function cast(p: Player, x: number, y: number): GameMessage | null {
         addUnit(
           'inf',
           p.id,
-          at.x + 0.5 + (rand() - 0.5) * 2,
+          at.x + (rand() - 0.5) * 2,
           at.y + 1.4 + (rand() - 0.5) * 1.2,
         );
       break;
@@ -199,7 +192,7 @@ export function cast(p: Player, x: number, y: number): GameMessage | null {
         const u = addUnit(
           'militia',
           p.id,
-          at.x + 0.5 + (rand() - 0.5) * 2,
+          at.x + (rand() - 0.5) * 2,
           at.y + 1.4 + (rand() - 0.5) * 1.2,
         );
         u.expire = G.t + 60;

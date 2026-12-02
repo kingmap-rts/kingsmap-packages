@@ -30,7 +30,7 @@ export function standsAt(u: Unit, x: number, y: number, n: number) {
   // place falls on a mountain and moves to the nearest free tile)
   const r = 3 + Math.sqrt(n * 2) * 0.8;
   return (
-    dist(u.end[0], u.end[1], x + 0.5, y + 0.5) <= r &&
+    dist(u.end[0], u.end[1], x, y) <= r &&
     dist(u.x, u.y, u.end[0], u.end[1]) < 1.5
   );
 }
@@ -170,7 +170,7 @@ export function campaign(
   // melted: fall back to the nearest own depot and start over
   if (soldierCount(group) < Math.max(3, ai.gPeak * 0.35)) {
     const h = nearestLinkedDepot(p.id, cx, cy) || p.hq;
-    orderMove(group, h.x + 0.5, h.y + 0.5, 'move');
+    orderMove(group, h.x, h.y, 'move');
     for (const u of group) {
       u.job = 'regroup';
       u.jobUntil = G.t + 25;
@@ -197,7 +197,7 @@ export function campaign(
     const free = group.filter(
       u => !u.tgt && !standsAt(u, tb!.x, tb!.y, group.length),
     );
-    orderMove(free, tb.x + 0.5, tb.y + 0.5);
+    orderMove(free, tb.x, tb.y);
     for (const u of free) {
       u.job = 'push';
       u.jobUntil = FOREVER;
@@ -220,7 +220,7 @@ export function campaign(
         !standsAt(u, tb!.x, tb!.y, group.length),
     );
     if (lag.length) {
-      orderMove(lag, tb.x + 0.5, tb.y + 0.5);
+      orderMove(lag, tb.x, tb.y);
       for (const u of lag) {
         u.job = 'push';
         u.jobUntil = FOREVER;

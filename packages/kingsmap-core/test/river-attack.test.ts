@@ -5,13 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { createGame, rules, type Game } from '../src/index';
 import type { Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
-import { addBuilding, addUnit } from '../src/sim/world/entities';
+import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { orderAttack } from '../src/sim/systems/movement';
 import { wayTo } from '../src/sim/systems/combat';
 import { terrainMap } from '../src/sim/state';
 import { onStrip, overWater } from '../src/sim/systems/bridges';
 import { terrainChanged, walkable } from '../src/sim/world/terrain';
+import { addPost } from './support/post';
 
 const { MAP_W, MAP_H } = rules;
 
@@ -35,12 +36,12 @@ function river(posts: [number, number][] = [], end = MAP_H): Game {
   for (const p of G.players) if (p.id > 1) p.alive = false;
   for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
   for (let y = 0; y < end; y++) terrainMap[y * MAP_W + RIVER] = Terrain.Water;
-  G.players[0].hq.x = 20;
-  G.players[0].hq.y = 40;
-  G.players[1].hq.x = 90;
-  G.players[1].hq.y = 40;
+  G.players[0].hq.x = 20.5;
+  G.players[0].hq.y = 40.5;
+  G.players[1].hq.x = 90.5;
+  G.players[1].hq.y = 40.5;
   terrainChanged();
-  for (const [x, y] of posts) addBuilding('depot', 0, x, y);
+  for (const [x, y] of posts) addPost('depot', 0, x, y);
   recomputeNetwork();
   return game;
 }
