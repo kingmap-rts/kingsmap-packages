@@ -11,7 +11,7 @@ import {
   YIELD_ORE,
   YIELD_PLAIN,
 } from '../config/economy';
-import { Deposit, MAP_W, SEATS } from '../config/map';
+import { Deposit, SEATS } from '../config/map';
 import {
   HQ_RADIUS,
   POST_RADIUS,
@@ -32,6 +32,7 @@ import { dist, segmentDist, sq } from '../util/geometry';
 import { FIELD_H, FIELD_SUB, FIELD_W, inField } from '../world/field';
 import { forestOf, mountainOf, waterOf } from '../world/navmesh';
 import { CLAIM, claimAt } from '../world/territory';
+import { depositFields, depositIn } from '../world/deposits';
 import { isDepot, linkKey } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
 
@@ -112,28 +113,40 @@ const CELL = 1 / (SUBC * SUBC);
 
 /**
  * What each lattice cell of a map is, by its middle: 0 no land (water or mountain), 1 plain, 2
- * forest, plus 4 × its deposit (ore, grain, crystal). Kept per terrain array.
+ * forest, plus 4 × its deposit (ore, grain, crystal: the smooth patches, deposits.ts). Kept per
+ * map, worked out again when its terrain or deposit codes change (a test, the scene sandbox).
  */
-const cellsOf = new WeakMap<object, Uint8Array>();
+let cellsFor: {
+  terrain: object;
+  deposits: object;
+  sum: string;
+  c: Uint8Array;
+} | null = null;
 function landCells(): Uint8Array {
-  let c = cellsOf.get(terrainMap);
-  if (c) return c;
+  const sum = `${sumOf(terrainMap)}:${sumOf(depositMap)}`;
+  if (
+    cellsFor &&
+    cellsFor.terrain === terrainMap &&
+    cellsFor.deposits === depositMap &&
+    cellsFor.sum === sum
+  )
+    return cellsFor.c;
   const W = FIELD_W;
   const H = FIELD_H;
-  c = new Uint8Array(W * H);
+  const c = new Uint8Array(W * H);
   const water = waterOf(terrainMap);
   const mountain = mountainOf(terrainMap);
   const forest = forestOf(terrainMap);
+  const deps = depositFields(depositMap);
   for (let Y = 0; Y < H; Y++)
     for (let X = 0; X < W; X++) {
       const x = (X + 0.5) / SUBC;
       const y = (Y + 0.5) / SUBC;
       if (inField(water, x, y) || inField(mountain, x, y)) continue;
       const kind = inField(forest, x, y) ? 2 : 1;
-      c[Y * W + X] =
-        kind + 4 * depositMap[Math.floor(y) * MAP_W + Math.floor(x)];
+      c[Y * W + X] = kind + 4 * depositIn(deps, x, y);
     }
-  cellsOf.set(terrainMap, c);
+  cellsFor = { terrain: terrainMap, deposits: depositMap, sum, c };
   return c;
 }
 
@@ -190,13 +203,20 @@ let lastMeasure: {
   yields: Map<number, number[]>;
 } | null = null;
 
+/** a checksum of a map's codes (to tell when the cells must be worked out again) */
+function sumOf(a: ArrayLike<number>) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < a.length; i++) {
+    h ^= a[i];
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
 function measureLand(c: readonly number[]): Measured {
   const key = c.join(',') + '|' + G.clearings.join(',') + '|' + TUNE.crystal;
-  if (
-    lastMeasure &&
-    lastMeasure.key === key &&
-    lastMeasure.map === terrainMap
-  ) {
+  const cells = landCells();
+  if (lastMeasure && lastMeasure.key === key && lastMeasure.map === cells) {
     for (const [id, y] of lastMeasure.yields) {
       const b = G.byId.get(id) as Building | undefined;
       if (!b || b.dead) continue;
@@ -224,7 +244,7 @@ function measureLand(c: readonly number[]): Measured {
   }
   lastMeasure = {
     key,
-    map: terrainMap,
+    map: cells,
     out: {
       cells: out.cells.slice(),
       land: out.land.slice(),

@@ -54,6 +54,15 @@ export {
 } from './sim/config/buildings';
 // buildings at points (KAN-169): each a circle round its centre, the forest cut round it
 export { footprint } from './sim/world/footprints';
+// the deposits as smooth patches (KAN-169): their fields and the kind at a point
+export {
+  depositField,
+  depositFields,
+  depositIn,
+  depositAt,
+  DEPOSIT_KINDS,
+  DEPOSIT_EDGE,
+} from './sim/world/deposits';
 
 // ---- soldier-level melee ----
 export { SOLDIER_R, REACH, STAND, WIND, FORM } from './sim/config/soldiers';

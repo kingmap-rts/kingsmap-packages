@@ -31,7 +31,7 @@ import {
 import { BODY } from '../config/buildings';
 import { unitMoved } from '../world/unitGrid';
 import { NAV_R } from '../world/navmesh';
-import { buildingAt, shutAt } from '../world/footprints';
+import { buildingAt, footprint, shutAt } from '../world/footprints';
 
 /**
  * one step of a unit toward (tx, ty) at its pace there (a road faster, a forest slower). A step
@@ -758,12 +758,24 @@ export function wade(u: Unit, speed: number, dt: number): boolean {
   // the nearest point it may stand on (not straight away from the building: a mountain or the
   // water may be there)
   let s: Tile | null = null;
-  if (buildingAt(u.x, u.y, BODY))
-    for (const [ox, oy] of SPOTS)
-      if (walkable(u.x + ox, u.y + oy)) {
-        s = [u.x + ox, u.y + oy];
-        break;
-      }
+  const inB = buildingAt(u.x, u.y, BODY);
+  if (inB) {
+    // straight out from its centre when the ground there is free (a fixed aim: it never turns
+    // back and forth between two free spots), else the first free spot round it
+    const dx = u.x - inB.x;
+    const dy = u.y - inB.y;
+    const l = vecLen(dx, dy) || 1;
+    const r = footprint(inB) + BODY + 0.05;
+    const ox = inB.x + (dx / l) * r;
+    const oy = inB.y + (dy / l) * r;
+    if (walkable(ox, oy)) s = [ox, oy];
+    else
+      for (const [sx, sy] of SPOTS)
+        if (walkable(u.x + sx, u.y + sy)) {
+          s = [u.x + sx, u.y + sy];
+          break;
+        }
+  }
   if (!s) s = nearestPass(u.x, u.y, 20);
   if (!s) return true;
   const dx = s[0] - u.x;
