@@ -105,11 +105,13 @@ export {
 } from './sim/config/paths';
 export { nodeRefusal } from './sim/systems/paths';
 // where a road runs (the map draws it along this route) and whose land cuts it; where it crosses
-// water on a bridge (the map draws it along bridgeSpans, troops walk the bridgeTiles)
+// water on a bridge (the map draws it along bridgeSpans, troops walk its lane: bridgeLanes; the
+// water tiles under it, bridgeTiles, only keep the map's decor off it)
 export {
   roadRoute,
   roadTiles,
   bridgeSpans,
+  bridgeLanes,
   bridgeTiles,
   type RoadPt,
 } from './sim/systems/roads';

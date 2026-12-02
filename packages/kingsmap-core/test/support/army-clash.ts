@@ -8,7 +8,6 @@ import type { Unit } from '../../src/sim/world/types';
 import { addUnit } from '../../src/sim/world/entities';
 import { UNITS } from '../../src/sim/config/units';
 import { touch } from '../../src/sim/systems/combat';
-import { roadMap, roadSum } from '../../src/sim/state';
 
 export function field(seed = 3) {
   const game = createGame({
@@ -24,8 +23,6 @@ export function field(seed = 3) {
   G.links = [];
   G.byId.clear();
   G.bAt.fill(-1);
-  roadMap.fill(0);
-  roadSum.fill(0);
   for (const p of G.players) {
     p.alive = p.id < 2;
     p.res = { wood: 9e5, ore: 0, steel: 9e5, food: 9e5, crystal: 0 };

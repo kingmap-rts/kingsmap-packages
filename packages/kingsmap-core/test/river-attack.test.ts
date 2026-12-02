@@ -9,7 +9,7 @@ import { addBuilding, addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { orderAttack } from '../src/sim/systems/movement';
 import { wayTo } from '../src/sim/systems/combat';
-import { bridgeMap, terrainMap } from '../src/sim/state';
+import { terrainMap } from '../src/sim/state';
 import { onStrip, overWater } from '../src/sim/systems/bridges';
 import { terrainChanged, walkable } from '../src/sim/world/terrain';
 
@@ -34,7 +34,6 @@ function river(posts: [number, number][] = [], end = MAP_H): Game {
   for (const u of G.units) u.dead = true;
   for (const p of G.players) if (p.id > 1) p.alive = false;
   for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
-  bridgeMap.fill(0);
   for (let y = 0; y < end; y++) terrainMap[y * MAP_W + RIVER] = Terrain.Water;
   G.players[0].hq.x = 20;
   G.players[0].hq.y = 40;
