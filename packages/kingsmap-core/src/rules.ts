@@ -153,3 +153,32 @@ export {
 } from './sim/systems/capture';
 // a fort's and the castle's archers (KAN-30): which table, what the next one costs
 export { canAfford, archerCost, archerKind } from './sim/commands/build';
+
+// ---- the terrain field (KAN-169): one smooth coast for the simulation and the painted map ----
+export {
+  FIELD_SUB,
+  FIELD_W,
+  FIELD_H,
+  FIELD_ONE,
+  FIELD_HALF,
+  newField,
+  tileField,
+  softenField,
+  keepLand,
+  keepWater,
+  sampleField,
+  inField,
+  waterField,
+  closedField,
+  type Field,
+  type KeepLevels,
+} from './sim/world/field';
+export {
+  contourLines,
+  area,
+  inside,
+  regions,
+  landPieces,
+  type Line,
+  type Area,
+} from './sim/util/contour';
