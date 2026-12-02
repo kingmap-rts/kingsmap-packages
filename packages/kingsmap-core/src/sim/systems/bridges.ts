@@ -461,5 +461,36 @@ export function wayOnto(
   return [ex, ey];
 }
 
+/** the lanes of the standing bridges with their landings (for the ways between the mesh's pieces) */
+export const laneGeometry = (): Lanes => lanes();
+
+/**
+ * Where (x, y) stands on the planks: on lane `id`, `t` along it from its first end; or on landing
+ * `land` (an index into Lanes.land / 4); null off them
+ */
+export function plankAt(
+  x: number,
+  y: number,
+): { id: number; t: number } | { land: number } | null {
+  if (!G || !G.links) return null;
+  const L = lanes();
+  const n = nearestLaneIn(L, x, y);
+  if (n && !n.end && n.d <= STRIP)
+    return { id: n.id, t: laneAt(L, n.id, x, y).t };
+  const land = L.land ?? [];
+  for (let i = 0; i < land.length; i += 4) {
+    const ax = land[i];
+    const ay = land[i + 1];
+    const dx = land[i + 2] - ax;
+    const dy = land[i + 3] - ay;
+    const l2 = dx * dx + dy * dy;
+    let k = l2 ? ((x - ax) * dx + (y - ay) * dy) / l2 : 0;
+    k = k < 0 ? 0 : k > 1 ? 1 : k;
+    if (sq(ax + dx * k - x) + sq(ay + dy * k - y) <= STRIP * STRIP)
+      return { land: i / 4 };
+  }
+  return null;
+}
+
 /** the lanes of the standing bridges, x0, y0, x1, y1 each (for the ways between the mesh's pieces) */
 export const laneEnds = (): readonly number[] => lanes().ends;

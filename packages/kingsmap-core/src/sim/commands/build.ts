@@ -32,7 +32,7 @@ import { dist, tileIndex, inBounds } from '../util/geometry';
 import { rand } from '../util/rng';
 import { addBuilding, addUnit, canHire, isDepot } from '../world/entities';
 import { logEvent, msg } from '../world/events';
-import { dry } from '../world/terrain';
+import { dry, onLand } from '../world/terrain';
 import { spend } from '../ledger';
 
 export function canAfford(p: Player, c: Cost) {
@@ -60,7 +60,9 @@ export function buildCheck(
 ): GameMessage | null {
   if (!inBounds(x, y)) return msg('error.offMap');
   const k = tileIndex(x, y);
-  if (!dry(x, y)) return msg('error.notBuildable');
+  // dry land, and its middle on ground troops stand on: a post at the tip of a spit nobody can
+  // walk to could be neither held nor taken (KAN-169)
+  if (!dry(x, y) || !onLand(x + 0.5, y + 0.5)) return msg('error.notBuildable');
   if (G.bAt[k] !== -1) return msg('error.tileTaken');
   if (siteAt[k] >= 0)
     return msg('error.siteHere', { site: sites[siteAt[k]].type });
@@ -204,16 +206,21 @@ export function train(
   for (const [dx, dy] of HIRE_SPOTS) {
     const x = d.x + dx;
     const y = d.y + dy;
-    if (dry(x, y) && G.bAt[tileIndex(x, y)] === -1) {
+    // a free tile whose middle is ground troops stand on (KAN-169: not the rim by the water)
+    if (
+      dry(x, y) &&
+      G.bAt[tileIndex(x, y)] === -1 &&
+      onLand(x + 0.5, y + 0.5)
+    ) {
       pay(p, cost, 'hire');
       p.pop -= S.pop || 1;
       p.stats.hired++;
-      return addUnit(
-        type,
-        p.id,
-        x + 0.3 + rand() * 0.4,
-        y + 0.3 + rand() * 0.4,
-      );
+      // somewhere about its middle; on the rim of the ground, at the middle itself
+      const ux = x + 0.3 + rand() * 0.4;
+      const uy = y + 0.3 + rand() * 0.4;
+      return onLand(ux, uy)
+        ? addUnit(type, p.id, ux, uy)
+        : addUnit(type, p.id, x + 0.5, y + 0.5);
     }
   }
   return msg('error.noRoom');

@@ -22,7 +22,7 @@ import {
   NAV_R,
 } from '../world/navmesh';
 import { openLine } from '../world/terrain';
-import { bridgeStands, onStrip } from './bridges';
+import { bridgeStands, laneGeometry, onStrip } from './bridges';
 import { roadRoute } from './roads';
 
 /** a point this close to a standing road's middle line is on the road, tiles */
@@ -51,6 +51,11 @@ export interface Ways {
   inPoly: Map<number, number[]>;
   /** each mesh piece's walk to the nearest road node, tiles (straight from piece to piece; 1e9 none) */
   roadDist: Float64Array;
+  /** per lane of a standing bridge: the nodes at its two ends on the ground and how far along the
+   * lane each lies (n0, n1, t0, t1) */
+  laneNodes: number[];
+  /** per landing: the nodes at its two ends (on the ground, at the lane's end) */
+  landNodes: number[];
 }
 
 const waysOf = new WeakMap<Match, Ways>();
@@ -140,6 +145,62 @@ function build(): Ways {
       }
     }
   }
+  // every bridge an edge of its own, end to end over the planks, whatever the road's route does by
+  // its ends: its ends are where the lane meets the walkable ground (or its landings' land ends)
+  const link = (a: number, b: number, c: number) => {
+    if (a === b || next[a].includes(b)) return;
+    next[a].push(b);
+    cost[a].push(c);
+    next[b].push(a);
+    cost[b].push(c);
+  };
+  const LG = laneGeometry();
+  const land = LG.land ?? [];
+  const laneNodes: number[] = [];
+  const landNodes: number[] = [];
+  for (let i = 0; i < land.length; i += 4) {
+    const a = node(land[i], land[i + 1]);
+    const b = node(land[i + 2], land[i + 3]);
+    link(a, b, Math.sqrt(sq(x[a] - x[b]) + sq(y[a] - y[b])));
+    landNodes.push(b, a);
+  }
+  for (let id = 0; id < LG.ends.length / 4; id++) {
+    const [x0, y0, x1, y1] = LG.ends.slice(id * 4, id * 4 + 4);
+    const len = Math.sqrt(sq(x1 - x0) + sq(y1 - y0)) || 1;
+    const w0 = LG.wet[id * 2];
+    const w1 = LG.wet[id * 2 + 1];
+    // from each end toward the water: the last point on the mesh before it (the end itself when
+    // none is, a landing carrying it on to the ground)
+    const endAt = (from: number, to: number) => {
+      let best = from;
+      const step = from < to ? 0.05 : -0.05;
+      for (let t = from; step > 0 ? t <= to : t >= to; t += step) {
+        const px = x0 + ((x1 - x0) * t) / len;
+        const py = y0 + ((y1 - y0) * t) / len;
+        if (polyAt(m, px, py) >= 0) best = t;
+        else if (best !== from) break;
+      }
+      return best;
+    };
+    const t0 = endAt(0, Math.max(0, w0));
+    const t1 = endAt(len, Math.min(len, w1));
+    const a = node(x0 + ((x1 - x0) * t0) / len, y0 + ((y1 - y0) * t0) / len);
+    const b = node(x0 + ((x1 - x0) * t1) / len, y0 + ((y1 - y0) * t1) / len);
+    link(a, b, Math.abs(t1 - t0) / ROAD_PACE);
+    // the lane's own ends join their landings
+    for (let i = 0; i < land.length; i += 4)
+      for (const [ex, ey, nn] of [
+        [x0, y0, a],
+        [x1, y1, b],
+      ])
+        if (land[i] === ex && land[i + 1] === ey)
+          link(
+            nn,
+            landNodes[(i / 4) * 2 + 1],
+            Math.sqrt(sq(x[nn] - ex) + sq(y[nn] - ey)),
+          );
+    laneNodes.push(a, b, t0, t1);
+  }
   // a node off the mesh (on a bridge's planks, or on a road hugging the shore) joins the piece
   // nearest to it that it sees straight: where the planks meet the land, the way off them
   for (let i = 0; i < x.length; i++) {
@@ -224,6 +285,8 @@ function build(): Ways {
     cost,
     inPoly,
     roadDist,
+    laneNodes,
+    landNodes,
   };
 }
 

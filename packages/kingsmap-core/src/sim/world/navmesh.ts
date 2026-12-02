@@ -241,7 +241,7 @@ function cutCell(
 /** build the mesh of a map from its terrain codes */
 export function buildNav(terrain: ArrayLike<number> & object): NavMesh {
   const water = waterOf(terrain);
-  const mountain = kindField(terrain, Terrain.Mountain);
+  const mountain = mountainOf(terrain);
   const block = newField();
   for (let k = 0; k < block.length; k++)
     block[k] = water[k] > mountain[k] ? water[k] : mountain[k];
@@ -419,6 +419,7 @@ export function buildNav(terrain: ArrayLike<number> & object): NavMesh {
 const meshes = new WeakMap<object, NavMesh>();
 const waters = new WeakMap<object, Field>();
 const forests = new WeakMap<object, Field>();
+const mountains = new WeakMap<object, Field>();
 /** the terrain's checksum the cached fields and mesh were worked out from */
 const sums = new WeakMap<object, number>();
 
@@ -435,6 +436,16 @@ export function waterOf(terrain: ArrayLike<number> & object): Field {
     waters.set(terrain, (w = waterField(terrain)));
   }
   return w;
+}
+
+/** the mountains of a map, kept per terrain array */
+export function mountainOf(terrain: ArrayLike<number> & object): Field {
+  let f = mountains.get(terrain);
+  if (!f) {
+    noteSum(terrain);
+    mountains.set(terrain, (f = kindField(terrain, Terrain.Mountain)));
+  }
+  return f;
 }
 
 /** the forests of a map (slower going, not an obstacle), kept per terrain array */
@@ -478,6 +489,7 @@ export function checkNav(terrain: ArrayLike<number> & object): boolean {
   meshes.delete(terrain);
   waters.delete(terrain);
   forests.delete(terrain);
+  mountains.delete(terrain);
   sums.delete(terrain);
   return true;
 }

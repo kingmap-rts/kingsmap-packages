@@ -19,7 +19,7 @@ import {
   type NavMesh,
   forestOf,
 } from '../world/navmesh';
-import { laneEnds, STRIP } from './bridges';
+import { laneEnds, plankAt, STRIP } from './bridges';
 import { ways, type Ways } from './ways';
 import { openLine } from '../world/terrain';
 
@@ -179,6 +179,30 @@ function anchors(
 ): { ids: number[]; cost: number[]; px: number; py: number } | null {
   const id = polyAt(m, x, y);
   if (id >= 0) return { ids: [id], cost: [0], px: x, py: y };
+  // on a bridge's planks: its two ends, along the planks
+  const on = plankAt(x, y);
+  if (on && 'id' in on) {
+    const k = on.id * 4;
+    const [n0, n1, t0, t1] = w.laneNodes.slice(k, k + 4);
+    return {
+      ids: [m.n + n0, m.n + n1],
+      cost: [Math.abs(on.t - t0) / ROAD_PACE, Math.abs(t1 - on.t) / ROAD_PACE],
+      px: x,
+      py: y,
+    };
+  }
+  if (on && 'land' in on) {
+    const [a, b] = w.landNodes.slice(on.land * 2, on.land * 2 + 2);
+    return {
+      ids: [m.n + a, m.n + b],
+      cost: [
+        Math.sqrt(sq(w.x[a] - x) + sq(w.y[a] - y)),
+        Math.sqrt(sq(w.x[b] - x) + sq(w.y[b] - y)),
+      ],
+      px: x,
+      py: y,
+    };
+  }
   // on a bridge: the road nodes along it either side of the point
   const ids: number[] = [];
   const cost: number[] = [];

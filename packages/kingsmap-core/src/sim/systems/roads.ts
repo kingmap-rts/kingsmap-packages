@@ -5,14 +5,10 @@
  * A pure function of the terrain, cached per map. Only +, *, / and sqrt, so it is the same in
  * every JS engine.
  */
-import { MAP_H, MAP_W, Terrain } from '../config/map';
+import { MAP_H, MAP_W } from '../config/map';
 import { vecLen } from '../util/geometry';
 import { inField } from '../world/field';
-import { waterOf } from '../world/navmesh';
-
-// enum codes read once: `Terrain.X` / `Deposit.X` go through CommonJS re-export getters, which cost
-// about a third of tick time when read per tile (KAN-88)
-const MOUNTAIN = Terrain.Mountain;
+import { mountainOf, waterOf } from '../world/navmesh';
 
 /** a point in tiles */
 export type RoadPt = [number, number];
@@ -23,15 +19,21 @@ const STEP = 0.2;
 /** how far from the road's middle line it keeps off the mountains, tiles */
 const MARGIN = 0.3;
 
-const mountain = (terrain: ArrayLike<number>, x: number, y: number) =>
+/** is (x, y) off the map or in the mountains: their smooth range, as troops and the map see it
+ * (KAN-169) */
+const mountain = (terrain: ArrayLike<number> & object, x: number, y: number) =>
   x < 0 ||
   y < 0 ||
   x >= MAP_W ||
   y >= MAP_H ||
-  terrain[(y | 0) * MAP_W + (x | 0)] === MOUNTAIN;
+  inField(mountainOf(terrain), x, y);
 
 /** can a road run straight from p to q without touching a mountain? */
-function clear(terrain: ArrayLike<number>, p: RoadPt, q: RoadPt): boolean {
+function clear(
+  terrain: ArrayLike<number> & object,
+  p: RoadPt,
+  q: RoadPt,
+): boolean {
   const dx = q[0] - p[0];
   const dy = q[1] - p[1];
   const len = vecLen(dx, dy);
@@ -65,7 +67,7 @@ const N8: [number, number, number][] = [
 
 /** tile centres from a to b around the mountains, or null when there is no way */
 function search(
-  terrain: ArrayLike<number>,
+  terrain: ArrayLike<number> & object,
   a: RoadPt,
   b: RoadPt,
 ): RoadPt[] | null {
@@ -127,12 +129,14 @@ function search(
       const Y = y + dy;
       if (X < 0 || Y < 0 || X >= W || Y >= MAP_H) continue;
       const q = Y * W + X;
-      if (q !== ti && terrain[q] === MOUNTAIN) continue;
+      // (the search runs over tile middles; the mountains are their smooth range at those points)
+      if (q !== ti && mountain(terrain, X + 0.5, Y + 0.5)) continue;
       // never cut a mountain's corner
       if (
         dx &&
         dy &&
-        (terrain[y * W + X] === MOUNTAIN || terrain[Y * W + x] === MOUNTAIN)
+        (mountain(terrain, X + 0.5, y + 0.5) ||
+          mountain(terrain, x + 0.5, Y + 0.5))
       )
         continue;
       const ng = g[k] + c;
@@ -151,7 +155,7 @@ function search(
 }
 
 /** keeps only the corners: from each point, the farthest one still in a clear straight line */
-function pull(terrain: ArrayLike<number>, pts: RoadPt[]): RoadPt[] {
+function pull(terrain: ArrayLike<number> & object, pts: RoadPt[]): RoadPt[] {
   const out: RoadPt[] = [pts[0]];
   let i = 0;
   while (i < pts.length - 1) {
@@ -296,6 +300,7 @@ export function bridgeSpans(
 }
 
 /**
+ * (KAN-169: troops walk a bridge's lane, not tiles; the map keeps its decor off these tiles.)
  * The water tiles a bridge of the road between the posts at tiles (ax, ay) and (bx, by) covers:
  * every water tile under the planks (the bridge's width, not only its middle line) along each
  * stretch of bridgeSpans of the road's route, and every water tile of roadTiles (so the road never
