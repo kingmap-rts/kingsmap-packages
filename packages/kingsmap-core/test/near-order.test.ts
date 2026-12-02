@@ -1,29 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { createGame, type Game } from '../src/index';
-import { Terrain } from '../src/sim/config/map';
-import {
-  bridgeMap,
-  roadDist,
-  roadMap,
-  roadSum,
-  terrainMap,
-} from '../src/sim/state';
+import { blankMap } from './support/blank';
 import { addUnit } from '../src/sim/world/entities';
 import type { Unit } from '../src/sim/world/types';
 
 /**
  * KAN-136: a click near troops standing in their ranks was taken for "the spot they stand on" (any
  * place within the ranks' reach, about 4 tiles for one soldier) and did nothing. Only an order to
- * the very tile of their last one leaves them be (KAN-57).
+ * the very point of their last one leaves them be (KAN-57).
  */
 function standing(n: number): { game: Game; us: Unit[] } {
   const game = createGame({ seed: 1, headless: true, humans: { 0: 'a' } });
-  game.world.units = [];
-  terrainMap.fill(Terrain.Plain);
-  bridgeMap.fill(0);
-  roadMap.fill(0);
-  roadSum.fill(0);
-  roadDist.fill(1e6);
+  blankMap(game);
   const us = Array.from({ length: n }, (_, i) => {
     const u = addUnit('inf', 0, 40.5 + (i % 3), 40.5 + ((i / 3) | 0));
     u.supplied = true;
@@ -33,8 +21,15 @@ function standing(n: number): { game: Game; us: Unit[] } {
   run(game, us, 20);
   return { game, us };
 }
+/** an order to the middle of the tile (x, y) */
 const move = (game: Game, us: Unit[], x: number, y: number) =>
-  game.apply(0, { t: 'move', ids: us.map(u => u.id), x, y, mode: 'move' });
+  game.apply(0, {
+    t: 'move',
+    ids: us.map(u => u.id),
+    x: x + 0.5,
+    y: y + 0.5,
+    mode: 'move',
+  });
 function run(game: Game, us: Unit[], seconds: number) {
   for (let i = 0; i < seconds * 10; i++) {
     for (const u of us) u.hp = u.maxhp;
@@ -59,7 +54,7 @@ describe('orders near standing troops (KAN-136)', () => {
         expect(near()).toBeLessThan(0.6);
       });
 
-  it('sent to the same tile again, nobody moves', () => {
+  it('sent to the same point again, nobody moves', () => {
     const { game, us } = standing(8);
     const at = us.map(u => [u.x, u.y]);
     move(game, us, 50, 40);

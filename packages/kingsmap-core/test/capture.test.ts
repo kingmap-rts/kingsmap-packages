@@ -83,7 +83,10 @@ function linkedStage(spec?: 'forge' | 'fort', types = ['inf', 'inf', 'inf']) {
     let ok = true;
     for (let k = 4; k <= 13 && ok; k++)
       for (let s = -1; s <= 1 && ok; s++)
-        ok = walkable(hq.x + dx * k + dy * s, hq.y + dy * k + dx * s);
+        ok = walkable(
+          hq.x + dx * k + dy * s + 0.5,
+          hq.y + dy * k + dx * s + 0.5,
+        );
     if (!ok) continue;
     const post = addBuilding('depot', 1, hq.x + dx * 8, hq.y + dy * 8);
     if (spec) post.spec = spec;
@@ -203,9 +206,13 @@ describe('buildings are attacked only by order; linked posts are captured (KAN-4
     ).toBe(true);
     expect(post.hp).toBe(post.maxhp);
     expect(post.owner).toBe(1);
-    // (a caravan passing by on the post's road is fair game, the post is not)
+    // (a caravan passing by on the post's road is fair game, the post is not; one that has just
+    // arrived is gone from the map before the next look clears the target)
     expect(
-      mine.every(u => !u.tgt || game.world.byId.get(u.tgt)?.kind === 'c'),
+      mine.every(u => {
+        const e = u.tgt ? game.world.byId.get(u.tgt) : null;
+        return !e || e.kind === 'c';
+      }),
     ).toBe(true);
     game.apply(0, { t: 'attack', ids, target: post.id });
     run(game, mine, 40, () => !!post.dead);

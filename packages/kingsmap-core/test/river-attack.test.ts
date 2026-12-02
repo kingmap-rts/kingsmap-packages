@@ -10,6 +10,8 @@ import { recomputeNetwork } from '../src/sim/systems/network';
 import { orderAttack } from '../src/sim/systems/movement';
 import { wayTo } from '../src/sim/systems/combat';
 import { bridgeMap, terrainMap } from '../src/sim/state';
+import { onStrip, overWater } from '../src/sim/systems/bridges';
+import { terrainChanged, walkable } from '../src/sim/world/terrain';
 
 const { MAP_W, MAP_H } = rules;
 
@@ -38,6 +40,7 @@ function river(posts: [number, number][] = [], end = MAP_H): Game {
   G.players[0].hq.y = 40;
   G.players[1].hq.x = 90;
   G.players[1].hq.y = 40;
+  terrainChanged();
   for (const [x, y] of posts) addBuilding('depot', 0, x, y);
   recomputeNetwork();
   return game;
@@ -51,11 +54,8 @@ const squad = (owner: number, x: number, y: number) => {
   return u;
 };
 
-/** the tile under (x, y) is water with no bridge over it */
-const bareWater = (x: number, y: number) => {
-  const k = (y | 0) * MAP_W + (x | 0);
-  return terrainMap[k] === Terrain.Water && bridgeMap[k] !== 1;
-};
+/** (x, y) is no ground troops stand on: the water (or its rim) with no bridge over it */
+const bareWater = (x: number, y: number) => !walkable(x, y);
 
 describe('attacks across a river (melee over water)', () => {
   it('two lines on opposite banks with no bridge never trade blows nor press into the water', () => {
@@ -101,10 +101,8 @@ describe('attacks across a river (melee over water)', () => {
       [52, 33],
       [58, 33],
     ]);
-    const span: number[] = [];
-    for (let y = 30; y < 37; y++)
-      if (bridgeMap[y * MAP_W + RIVER] === 1) span.push(y);
-    expect(span.length).toBeGreaterThan(0);
+    // the river under the road between them is planks now
+    expect(onStrip(RIVER + 0.5, 33.5)).toBe(true);
     const a = squad(0, 53.6, 40);
     const foe = squad(1, 57.4, 40);
     orderAttack([a], foe);
@@ -113,7 +111,7 @@ describe('attacks across a river (melee over water)', () => {
     for (let i = 0; i < 600 && !foe.dead; i++) {
       a.supplied = foe.supplied = true;
       game.step();
-      if (bridgeMap[(a.y | 0) * MAP_W + (a.x | 0)] === 1) onBridge = true;
+      if (overWater(a.x, a.y)) onBridge = true;
       for (const u of [a, foe])
         if (!u.dead)
           for (const s of u.sol!) {

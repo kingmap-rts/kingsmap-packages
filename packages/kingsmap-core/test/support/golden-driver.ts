@@ -28,7 +28,14 @@ export function startGolden(o: {
     botParams: o.botParams,
   });
   return {
-    apply: (seat, intent) => void game.apply(seat, intent),
+    // (moves were recorded to tiles; since KAN-169 a move goes to a point: the tile's middle)
+    apply: (seat, intent) =>
+      void game.apply(
+        seat,
+        intent.t === 'move'
+          ? { ...intent, x: intent.x + 0.5, y: intent.y + 0.5 }
+          : intent,
+      ),
     step: () => game.step(),
     hash: () => game.hash(),
     addCrystal: (seat, n) => void (game.world.players[seat].res.crystal += n),

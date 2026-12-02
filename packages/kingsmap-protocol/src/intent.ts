@@ -92,6 +92,8 @@ const PINGS: PingKind[] = ['attack', 'help', 'retreat'];
 
 const num = (v: unknown): v is number =>
   typeof v === 'number' && Number.isFinite(v);
+/** a point on the map, kept to a sixteenth of a tile (KAN-169: orders go to points, not tiles) */
+const at = (v: number) => Math.round(v * 16) / 16;
 const ids = (v: unknown): v is number[] =>
   Array.isArray(v) && v.length <= 250 && v.every(num);
 const seat = (v: unknown): v is number =>
@@ -116,8 +118,8 @@ export function cleanIntent(x: any): Intent | null {
         ? {
             t: 'move',
             ids: x.ids,
-            x: x.x | 0,
-            y: x.y | 0,
+            x: at(x.x),
+            y: at(x.y),
             mode: x.mode === 'move' ? 'move' : 'amove',
             ...(x.queue === true ? { queue: true } : {}),
           }

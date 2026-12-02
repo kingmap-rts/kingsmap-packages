@@ -5,8 +5,12 @@ import type { Building, Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
 import { addBuilding, addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
-import { bridgeTiles, roadTiles } from '../src/sim/systems/roads';
-import { roadMap, terrainMap } from '../src/sim/state';
+import { roadRoute } from '../src/sim/systems/roads';
+import { terrainMap } from '../src/sim/state';
+import { onRoad as isRoad } from '../src/sim/systems/ways';
+import { sampleField } from '../src/sim/world/field';
+import { navOf } from '../src/sim/world/navmesh';
+import { terrainChanged, walkable } from '../src/sim/world/terrain';
 
 const { MAP_W, ROAD_PACE } = rules;
 
@@ -37,6 +41,7 @@ function field(
     for (let y = 37; y <= 43; y++)
       for (let x = 31; x <= 33; x++)
         terrainMap[y * MAP_W + x] = Terrain.Mountain;
+  terrainChanged();
   const own = o.owner ?? 0;
   G.players[0].hq.x = 10;
   G.players[0].hq.y = 20;
@@ -78,7 +83,46 @@ function walk(game: Game, us: Unit[], max = 120) {
   return us.map(u => done.get(u) ?? max);
 }
 
-const onRoad = (x: number, y: number) => roadMap[y * MAP_W + x] === 1;
+/** the middle of the tile (x, y) is on a standing road */
+const onRoad = (x: number, y: number) => isRoad(x + 0.5, y + 0.5);
+
+/** how much of the rest of a unit's way runs along roads, tiles (the way sampled finely) */
+function roadLen(u: Unit) {
+  let l = 0;
+  let [x, y] = [u.x, u.y];
+  for (const [nx, ny] of u.path ?? []) {
+    const d = Math.hypot(nx - x, ny - y);
+    const n = Math.max(1, Math.ceil(d / 0.1));
+    for (let i = 0; i < n; i++)
+      if (
+        isRoad(x + ((nx - x) * (i + 0.5)) / n, y + ((ny - y) * (i + 0.5)) / n)
+      )
+        l += d / n;
+    [x, y] = [nx, ny];
+  }
+  return l;
+}
+
+/** how much of the rest of a unit's way runs off the roads, tiles */
+function offRoad(u: Unit) {
+  let l = 0;
+  let [x, y] = [u.x, u.y];
+  for (const [nx, ny] of u.path ?? []) {
+    l += Math.hypot(nx - x, ny - y);
+    [x, y] = [nx, ny];
+  }
+  return l - roadLen(u);
+}
+
+/** a move order to the middle of the tile (x, y) */
+const move = (game: Game, seat: number, u: Unit[], x: number, y: number) =>
+  game.apply(seat, {
+    t: 'move',
+    ids: u.map(v => v.id),
+    x: x + 0.5,
+    y: y + 0.5,
+    mode: 'move',
+  });
 
 const linkOf = (game: Game, a: Building, b: Building) =>
   game.world.links.find(
@@ -86,15 +130,8 @@ const linkOf = (game: Game, a: Building, b: Building) =>
   )!;
 
 describe('roads speed troops up (KAN-37)', () => {
-  it('the tiles under a standing road are road tiles, and only they', () => {
-    const { game } = field();
-    let n = 0;
-    for (const l of game.world.links)
-      for (const k of roadTiles(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y)) {
-        expect(roadMap[k]).toBe(1);
-        n++;
-      }
-    expect(n).toBeGreaterThan(30);
+  it('the line of a standing road is road, and only it', () => {
+    field();
     for (let x = 20; x <= 60; x++) expect(onRoad(x, 40)).toBe(true);
     for (let x = 20; x <= 60; x++) expect(onRoad(x, 42)).toBe(false);
   });
@@ -103,8 +140,8 @@ describe('roads speed troops up (KAN-37)', () => {
     const { game } = field();
     const road = soldier(0, 22, 40, 5);
     const grass = soldier(0, 22, 46, 5);
-    game.apply(0, { t: 'move', ids: [road.id], x: 58, y: 40, mode: 'move' });
-    game.apply(0, { t: 'move', ids: [grass.id], x: 58, y: 46, mode: 'move' });
+    move(game, 0, [road], 58, 40);
+    move(game, 0, [grass], 58, 46);
     const [tr, tg] = walk(game, [road, grass]);
     expect(Math.hypot(road.x - 58.5, road.y - 40.5)).toBeLessThan(0.7);
     expect(Math.hypot(grass.x - 58.5, grass.y - 46.5)).toBeLessThan(0.7);
@@ -117,12 +154,11 @@ describe('roads speed troops up (KAN-37)', () => {
     const { game } = field();
     const u = soldier(0, 22, 43);
     const v = soldier(0, 22, 50);
-    game.apply(0, { t: 'move', ids: [u.id], x: 58, y: 43, mode: 'move' });
-    game.apply(0, { t: 'move', ids: [v.id], x: 58, y: 50, mode: 'move' });
-    const via = u.path!.filter(([x, y]) => onRoad(x, y)).length;
-    expect(via).toBeGreaterThan(20);
+    move(game, 0, [u], 58, 43);
+    move(game, 0, [v], 58, 50);
+    expect(roadLen(u)).toBeGreaterThan(20);
     // far from the road the way stays straight
-    expect(v.path!.some(([x, y]) => onRoad(x, y))).toBe(false);
+    expect(roadLen(v)).toBe(0);
     const [tu, tv] = walk(game, [u, v]);
     expect(tu).toBeLessThan(tv * 0.9);
   });
@@ -130,15 +166,24 @@ describe('roads speed troops up (KAN-37)', () => {
   it('a road bent round a mountain speeds along the bend, the way the map draws it', () => {
     const { game, posts } = field({ mountain: true });
     const l = linkOf(game, posts[1], posts[2]);
-    const tiles = roadTiles(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y);
-    // it does not run straight through the ridge
-    for (const k of tiles) expect(terrainMap[k]).not.toBe(Terrain.Mountain);
-    expect([...tiles].some(k => ((k / MAP_W) | 0) !== 40)).toBe(true);
-    for (const k of tiles) expect(roadMap[k]).toBe(1);
+    const pts = roadRoute(
+      terrainMap,
+      [l.a.x + 0.5, l.a.y + 0.5],
+      [l.b.x + 0.5, l.b.y + 0.5],
+    );
+    // it does not run straight through the ridge, and all of it speeds troops up
+    const mountain = navOf(terrainMap).mountain;
+    for (let i = 1; i < pts.length; i++)
+      for (let k = 0; k <= 10; k++) {
+        const x = pts[i - 1][0] + ((pts[i][0] - pts[i - 1][0]) * k) / 10;
+        const y = pts[i - 1][1] + ((pts[i][1] - pts[i - 1][1]) * k) / 10;
+        expect(sampleField(mountain, x, y)).toBeLessThan(0.5);
+        expect(isRoad(x, y)).toBe(true);
+      }
+    expect(pts.some(([, y]) => Math.abs(y - 40.5) > 0.5)).toBe(true);
     const u = soldier(0, 22, 40);
-    game.apply(0, { t: 'move', ids: [u.id], x: 44, y: 40, mode: 'move' });
-    const off = u.path!.filter(([x, y]) => !onRoad(x, y)).length;
-    expect(off).toBeLessThan(3);
+    move(game, 0, [u], 44, 40);
+    expect(offRoad(u)).toBeLessThan(3);
     walk(game, [u]);
     expect(Math.hypot(u.x - 44.5, u.y - 40.5)).toBeLessThan(0.7);
   });
@@ -146,17 +191,17 @@ describe('roads speed troops up (KAN-37)', () => {
   it('a bridge is road too; a burnt road speeds no one', () => {
     const { game, posts } = field({ water: true });
     const l = linkOf(game, posts[2], posts[3]);
-    const br = bridgeTiles(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y);
-    expect(br.length).toBeGreaterThan(2);
-    for (const k of br) expect(roadMap[k]).toBe(1);
+    // the river under the road: planks troops stand on, and road
+    expect(walkable(41.5, 40.5)).toBe(true);
+    expect(onRoad(41, 40)).toBe(true);
     const G = game.world;
     G.sab.set(l.key, G.t + 1000);
     recomputeNetwork();
     // (the posts at its ends stand on their other roads too)
-    for (const k of roadTiles(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y))
-      if (k % MAP_W > l.a.x + 1 && k % MAP_W < l.b.x - 1)
-        expect(roadMap[k]).toBe(0);
-    for (const k of br) expect(roadMap[k]).toBe(0);
+    for (let x = l.a.x + 2; x < l.b.x - 1; x++)
+      expect(onRoad(x, 40)).toBe(false);
+    // the planks are gone
+    expect(walkable(41.5, 40.5)).toBe(false);
     // the other roads still stand
     expect(onRoad(22, 40)).toBe(true);
   });
@@ -165,8 +210,8 @@ describe('roads speed troops up (KAN-37)', () => {
     const { game, posts } = field();
     const foe = soldier(1, 58, 40, 5);
     const grass = soldier(1, 58, 46, 5);
-    game.apply(1, { t: 'move', ids: [foe.id], x: 22, y: 40, mode: 'move' });
-    game.apply(1, { t: 'move', ids: [grass.id], x: 22, y: 46, mode: 'move' });
+    move(game, 1, [foe], 22, 40);
+    move(game, 1, [grass], 22, 46);
     let cut = false;
     const each = () => {
       for (let i = 1; i < posts.length; i++)
@@ -191,18 +236,9 @@ describe('roads speed troops up (KAN-37)', () => {
       soldier(0, 22, 42, 5),
       soldier(0, 22, 44, 5),
     ];
-    game.apply(0, {
-      t: 'move',
-      ids: us.map(u => u.id),
-      x: 56,
-      y: 42,
-      mode: 'move',
-    });
+    move(game, 0, us, 56, 42);
     // all three file onto the road (it is quicker even for the one 4 tiles off)
-    for (const u of us)
-      expect(u.path!.filter(([x, y]) => onRoad(x, y)).length).toBeGreaterThan(
-        25,
-      );
+    for (const u of us) expect(roadLen(u)).toBeGreaterThan(25);
     let spread = 0;
     const times = new Map<Unit, number>();
     for (let i = 1; i <= 1200 && times.size < us.length; i++) {
@@ -214,8 +250,9 @@ describe('roads speed troops up (KAN-37)', () => {
     }
     const ts = [...times.values()];
     expect(ts.length).toBe(3);
-    // the column's head and tail come in a column's length apart, a few seconds at most
-    expect(Math.max(...ts) - Math.min(...ts)).toBeLessThan(3);
+    // the column's head and tail come in a column's length apart, a few seconds at most (KAN-169:
+    // in single file along the road's line the last squad comes a squad's walk later)
+    expect(Math.max(...ts) - Math.min(...ts)).toBeLessThan(5);
     // and nobody runs off ahead on the way: the column stays a squad's length per squad
     expect(spread).toBeLessThan(3.5);
     // quicker than over the grass: 34 tiles at the squad's pace would take 34 / speed
@@ -225,8 +262,8 @@ describe('roads speed troops up (KAN-37)', () => {
   it('a road built beside a march puts the marchers on it', () => {
     const { game } = field();
     const u = soldier(0, 22, 63);
-    game.apply(0, { t: 'move', ids: [u.id], x: 60, y: 63, mode: 'move' });
-    expect(u.path!.some(([x, y]) => onRoad(x, y))).toBe(false);
+    move(game, 0, [u], 60, 63);
+    expect(roadLen(u)).toBe(0);
     game.step();
     const hq = game.world.players[0].hq;
     hq.y = 62;
@@ -234,7 +271,7 @@ describe('roads speed troops up (KAN-37)', () => {
     for (let x = 28; x <= 60; x += 8) addBuilding('depot', 0, x, 62);
     recomputeNetwork();
     expect(onRoad(40, 62)).toBe(true);
-    expect(u.path!.filter(([x, y]) => onRoad(x, y)).length).toBeGreaterThan(20);
+    expect(roadLen(u)).toBeGreaterThan(20);
   });
 
   it('in bot matches troops walk the roads', () => {
@@ -255,7 +292,7 @@ describe('roads speed troops up (KAN-37)', () => {
           was.get(u.id) !== k
         ) {
           all++;
-          if (roadMap[k]) on++;
+          if (isRoad(u.x, u.y)) on++;
         }
         was.set(u.id, k);
       }

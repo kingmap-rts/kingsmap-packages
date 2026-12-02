@@ -74,8 +74,8 @@ describe('a group on the march', () => {
     game.apply(0, {
       t: 'move',
       ids: group.map(u => u.id),
-      x: 55,
-      y: 32,
+      x: 55.5,
+      y: 32.5,
       mode: 'move',
     });
     const arrived = new Map<number, number>();

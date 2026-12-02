@@ -3,11 +3,11 @@ import { createGame, type Game } from '../src/index';
 import type { Unit } from '../src/sim/world/types';
 import { addUnit } from '../src/sim/world/entities';
 import { walkable } from '../src/sim/world/terrain';
-import { lookStats, orderMove } from '../src/sim/systems/movement';
+import { orderMove } from '../src/sim/systems/movement';
 import { searchStats } from '../src/sim/systems/pathfinding';
 
 /**
- * Not a check of the rules: times group orders and counts the tiles A* expands for them, so a
+ * Not a check of the rules: times group orders and counts the nodes A* expands for them, so a
  * change to path finding can be measured (KAN-136). Seed 7: a big lake in the south-west.
  */
 function army(game: Game, n: number, x0: number, y0: number): Unit[] {
@@ -15,7 +15,8 @@ function army(game: Game, n: number, x0: number, y0: number): Unit[] {
   for (let k = 0; us.length < n && k < 2000; k++) {
     const x = x0 + (k % 9) - 4;
     const y = y0 + (((k / 9) | 0) % 9) - 4;
-    if (walkable(x, y)) us.push(addUnit('inf', 0, x + 0.5, y + 0.5));
+    if (walkable(x + 0.5, y + 0.5))
+      us.push(addUnit('inf', 0, x + 0.5, y + 0.5));
   }
   return us;
 }
@@ -32,7 +33,7 @@ const ORDERS: [string, number, number, number, number][] = [
 
 describe('path benchmark', () => {
   for (const [name, x0, y0, tx, ty] of ORDERS)
-    it(`${name}: 40 units, tiles expanded and ms per order`, () => {
+    it(`${name}: 40 units, nodes expanded and ms per order`, () => {
       const n = 40;
       const game = createGame({ seed: 7, headless: true, humans: { 0: 'a' } });
       const us = army(game, n, x0, y0);
@@ -48,7 +49,7 @@ describe('path benchmark', () => {
       const set = searchStats.settled / runs;
       const len = us.reduce((a, u) => a + (u.path ? u.path.length : 0), 0) / n;
       console.log(
-        `${name}: ${exp.toFixed(0)} tiles expanded, ${set.toFixed(0)} settled by the field, ${ms.toFixed(2)} ms, mean path ${len.toFixed(1)}`,
+        `${name}: ${exp.toFixed(0)} nodes expanded, ${set.toFixed(0)} settled by the field, ${ms.toFixed(2)} ms, mean path ${len.toFixed(1)}`,
       );
       expect(us.every(u => u.path && u.path.length)).toBe(true);
     });
@@ -70,9 +71,6 @@ describe('path benchmark', () => {
       all.push(...us);
     }
     const ticks = 150;
-    lookStats.looks = 0;
-    lookStats.lines = 0;
-    lookStats.hits = 0;
     let ms = 0;
     for (let i = 0; i < ticks; i++) {
       for (const u of all) {
@@ -84,7 +82,7 @@ describe('path benchmark', () => {
       ms += performance.now() - t0;
     }
     console.log(
-      `march: ${(ms / ticks).toFixed(2)} ms/tick, ${(lookStats.looks / ticks).toFixed(0)} looks and ${(lookStats.lines / ticks).toFixed(0)} lines checked, ${(lookStats.hits / ticks).toFixed(0)} answers kept per tick, hash ${game.hash()}`,
+      `march: ${(ms / ticks).toFixed(2)} ms/tick, hash ${game.hash()}`,
     );
     expect(all.some(u => u.path && u.path.length)).toBe(true);
   });

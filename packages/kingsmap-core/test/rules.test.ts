@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Lockstep, Terrain } from '@kingmap-rts/kingsmap-types';
 import { createGame, rules } from '../src/index';
-import { bridgeMap } from '../src/sim/state';
+import { onStrip } from '../src/sim/systems/bridges';
+import { sampleField } from '../src/sim/world/field';
+import { navOf } from '../src/sim/world/navmesh';
+import { onLand, walkable } from '../src/sim/world/terrain';
 
 describe('goodsTotal', () => {
   const bag = { wood: 1, ore: 2, steel: 3, food: 4, crystal: 5 };
@@ -70,22 +73,20 @@ describe('invariants over a 15-minute bot match', () => {
     const game = createGame({ seed: 31337, headless: true, humans: {} });
     const G = game.world;
     const { terrain } = game.map;
-    const walkable = (t: number) => t === Terrain.Plain || t === Terrain.Forest;
-    // seconds each unit has stood in the water off a bridge (left there by a fallen one)
+    const dryTile = (t: number) => t === Terrain.Plain || t === Terrain.Forest;
+    // seconds each unit has stood off the ground (in the water left by a fallen bridge)
     const wet = new Map<number, number>();
     let bridged = 0;
     for (let i = 1; i <= 9000; i++) {
       if (i % 250 === 0) await new Promise(res => setImmediate(res));
       game.step();
       for (const u of G.units) {
-        const k = (u.y | 0) * rules.MAP_W + (u.x | 0);
-        if (terrain[k] === Terrain.Mountain)
+        // never inside a mountain: the smooth range the map paints (KAN-169)
+        if (sampleField(navOf(terrain).mountain, u.x, u.y) >= 0.5)
           expect.fail(`unit ${u.id} on a mountain`);
-        if (walkable(terrain[k])) wet.delete(u.id);
-        else if (bridgeMap[k]) {
-          wet.delete(u.id);
-          bridged++;
-        } else {
+        if (onStrip(u.x, u.y) && !onLand(u.x, u.y)) bridged++;
+        if (walkable(u.x, u.y)) wet.delete(u.id);
+        else {
           // it wades ashore and never stays in the water for long
           const s = (wet.get(u.id) ?? 0) + Lockstep.TickSeconds;
           wet.set(u.id, s);
@@ -107,7 +108,7 @@ describe('invariants over a 15-minute bot match', () => {
         expect(G.players[u.owner].alive).toBe(true);
       }
       for (const b of G.buildings)
-        expect(walkable(terrain[b.y * rules.MAP_W + b.x])).toBe(true);
+        expect(dryTile(terrain[b.y * rules.MAP_W + b.x])).toBe(true);
     }
     // troops did cross water on bridges in this match
     expect(bridged).toBeGreaterThan(0);

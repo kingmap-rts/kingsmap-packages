@@ -7,8 +7,9 @@ import type { Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
 import { addBuilding, addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
-import { onLane } from '../src/sim/systems/bridges';
-import { bridgeMap, terrainMap } from '../src/sim/state';
+import { laneEnds, onLane } from '../src/sim/systems/bridges';
+import { terrainMap } from '../src/sim/state';
+import { onLand, terrainChanged } from '../src/sim/world/terrain';
 
 const { MAP_W } = rules;
 
@@ -32,6 +33,7 @@ function river(
   for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
   for (let y = 10; y < 70; y++)
     for (let x = x0; x <= x1; x++) terrainMap[y * MAP_W + x] = Terrain.Water;
+  terrainChanged();
   G.players[0].hq.x = 20;
   G.players[0].hq.y = 40;
   G.players[1].hq.x = 70;
@@ -39,7 +41,7 @@ function river(
   addBuilding('depot', 0, a[0], a[1]);
   addBuilding('depot', 0, b[0], b[1]);
   recomputeNetwork();
-  expect(bridgeMap.some(v => v === 1)).toBe(true);
+  expect(laneEnds().length).toBeGreaterThan(0);
   return game;
 }
 
@@ -59,8 +61,8 @@ function block(x: number, y: number, cols: number, rows: number, n: number) {
   return us;
 }
 
-const wet = (u: Unit) =>
-  terrainMap[(u.y | 0) * MAP_W + (u.x | 0)] === Terrain.Water;
+/** off the land itself: on a bridge's planks (or in the water) */
+const wet = (u: Unit) => !onLand(u.x, u.y);
 
 /** steps until every group is done; the seconds it took, or fails naming who is left behind */
 function cross(
@@ -120,15 +122,15 @@ describe('a column crosses a bridge (KAN-59)', () => {
         game.apply(0, {
           t: 'move',
           ids: e.map(u => u.id),
-          x: x1 + 10,
-          y: b[1],
+          x: x1 + 10 + 0.5,
+          y: b[1] + 0.5,
           mode: 'move',
         });
         game.apply(0, {
           t: 'move',
           ids: w.map(u => u.id),
-          x: 14,
-          y: a[1],
+          x: 14 + 0.5,
+          y: a[1] + 0.5,
           mode: 'move',
         });
         cross(
@@ -151,15 +153,15 @@ describe('a column crosses a bridge (KAN-59)', () => {
         game.apply(0, {
           t: 'move',
           ids: e.map(u => u.id),
-          x: x1 + 10,
-          y: b[1] - 2 + o,
+          x: x1 + 10 + 0.5,
+          y: b[1] - 2 + o + 0.5,
           mode: 'move',
         });
         game.apply(0, {
           t: 'move',
           ids: w.map(u => u.id),
-          x: 14,
-          y: a[1] + 2 - o,
+          x: 14 + 0.5,
+          y: a[1] + 2 - o + 0.5,
           mode: 'move',
         });
         cross(
@@ -181,8 +183,8 @@ describe('a column crosses a bridge (KAN-59)', () => {
       game.apply(0, {
         t: 'move',
         ids: g.map(u => u.id),
-        x: mx,
-        y: ly | 0,
+        x: mx + 0.5,
+        y: ly,
         mode: 'move',
       });
       for (const u of g)

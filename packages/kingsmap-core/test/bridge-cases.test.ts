@@ -13,9 +13,10 @@ import { Terrain } from '../src/sim/config/map';
 import { addBuilding, addConvoy, addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { findPath } from '../src/sim/systems/pathfinding';
-import { bridgeLanes, bridgeTiles } from '../src/sim/systems/roads';
-import { G, bridgeMap, terrainMap } from '../src/sim/state';
-import { walkable } from '../src/sim/world/terrain';
+import { bridgeLanes } from '../src/sim/systems/roads';
+import { G, terrainMap } from '../src/sim/state';
+import { STRIP } from '../src/sim/systems/bridges';
+import { onLand, terrainChanged, walkable } from '../src/sim/world/terrain';
 
 const { MAP_W, MAP_H } = rules;
 
@@ -32,8 +33,8 @@ interface Lane {
   w1: number;
 }
 
-const wet = (x: number, y: number) =>
-  terrainMap[(y | 0) * MAP_W + (x | 0)] === Terrain.Water;
+/** off the land itself: on a bridge's planks, or in the water */
+const wet = (x: number, y: number) => !onLand(x, y);
 
 function lanesOf(l: { a: Building; b: Building }): Lane[] {
   const ls = bridgeLanes(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y);
@@ -106,6 +107,7 @@ function crossing(o: {
     terrainMap[y * MAP_W + x] = t;
   };
   o.extra?.(set);
+  terrainChanged();
   // the posts: the nearest dry tile to the water on each bank along the way
   const post = (s: number): [number, number] => {
     for (let r = o.width / 2; r < o.width / 2 + 3; r += 0.1) {
@@ -133,10 +135,6 @@ function crossing(o: {
     k => (k.a === a && k.b === b) || (k.a === b && k.b === a),
   );
   expect(link, 'the road between the posts').toBeTruthy();
-  expect(
-    bridgeTiles(terrainMap, a.x, a.y, b.x, b.y).some(k => bridgeMap[k] === 1),
-    'its bridge',
-  ).toBe(true);
   const lanes = lanesOf(link!);
   expect(lanes.length).toBeGreaterThan(0);
   return { game, a, b, link: link!, lanes, ux, uy };
@@ -162,7 +160,7 @@ function dryNear(x: number, y: number): [number, number] {
     for (let k = 0; k < 16; k++) {
       const px = x + Math.cos((k * Math.PI) / 8) * r;
       const py = y + Math.sin((k * Math.PI) / 8) * r;
-      if (walkable(px | 0, py | 0) && !wet(px, py)) return [px, py];
+      if (walkable(px, py) && !wet(px, py)) return [px, py];
     }
   throw new Error('no dry ground');
 }
@@ -193,7 +191,7 @@ function watch(
         was.set(b, [b.x, b.y]);
         if (p) jump = Math.max(jump, Math.hypot(b.x - p[0], b.y - p[1]));
         if (!wet(b.x, b.y)) continue;
-        if (bridgeMap[(b.y | 0) * MAP_W + (b.x | 0)] !== 1)
+        if (!walkable(b.x, b.y))
           expect.fail(
             `a body of unit ${u.id} in the water at ${b.x.toFixed(2)},${b.y.toFixed(2)}`,
           );
@@ -222,11 +220,8 @@ function watch(
   return { jump, t: secs };
 }
 
-/**
- * a body over the planks stays this close to their middle line, tiles (they are 0.3 each side; one
- * stepping off right at their end cuts its corner by a little)
- */
-const ROOM = 0.15;
+/** a body over the water stands on the planks: within STRIP of their middle line (KAN-169) */
+const ROOM = STRIP + 1e-9;
 /** a body steps onto the planks from the land this close to their line… */
 const SIDE = 0.45;
 /** …and this near (along it) to where the water under them begins or ends, tiles */
@@ -272,15 +267,15 @@ describe('a squad crosses a bridge of any slope and length by its ends (KAN-166)
         c.game.apply(0, {
           t: 'move',
           ids: [u.id],
-          x: to[0] | 0,
-          y: to[1] | 0,
+          x: to[0],
+          y: to[1],
           mode: 'move',
         });
         c.game.apply(0, {
           t: 'move',
           ids: [v.id],
-          x: from[0] | 0,
-          y: from[1] | 0,
+          x: from[0],
+          y: from[1],
           mode: 'move',
         });
         const r = watch(
@@ -289,8 +284,7 @@ describe('a squad crosses a bridge of any slope and length by its ends (KAN-166)
           40,
           [u, v],
           () =>
-            arrived([u], to[0] | 0, to[1] | 0)() &&
-            arrived([v], from[0] | 0, from[1] | 0)(),
+            arrived([u], to[0], to[1])() && arrived([v], from[0], from[1])(),
         );
         expect(r.t, 'both got over').toBeLessThan(40);
         expect(r.jump).toBeLessThan(STEP);
@@ -313,8 +307,8 @@ describe('the user case: a diagonal bridge with a post on the shore at its end (
       c.game.apply(0, {
         t: 'move',
         ids: [u.id],
-        x: to[0] | 0,
-        y: to[1] | 0,
+        x: to[0],
+        y: to[1],
         mode: 'move',
       });
       let travel = 0;
@@ -322,11 +316,11 @@ describe('the user case: a diagonal bridge with a post on the shore at its end (
       const r = watch(c.game, c.lanes, 30, [u], () => {
         travel += Math.hypot(u.x - last[0], u.y - last[1]);
         last = [u.x, u.y];
-        return arrived([u], to[0] | 0, to[1] | 0)();
+        return arrived([u], to[0], to[1])();
       });
       expect(r.t, `from ${sx},${sy}`).toBeLessThan(30);
       // no jitter: the walk is not much longer than the way
-      const way = findPath(from[0] | 0, from[1] | 0, to[0] | 0, to[1] | 0)!;
+      const way = findPath(from[0], from[1], to[0], to[1])!;
       expect(travel).toBeLessThan(way.length * 1.5 + 4);
       expect(r.jump).toBeLessThan(STEP);
     }
@@ -355,7 +349,8 @@ describe('the case from staging: continent seed 5, a diagonal bridge to a post o
         (k.b.x === 81 && k.b.y === 28 && k.a.x === 85 && k.a.y === 21),
     );
     expect(l, 'the road of the case').toBeTruthy();
-    expect(lanesOf(l!).length, 'its bridge').toBeGreaterThan(0);
+    // (KAN-169: on the smooth shore the road keeps to the land round the lake's corner, which the
+    // tiles had as water: there may be no bridge left at all; the walk must be smooth either way)
     G.players[l!.owner].bot = false;
     for (const [sx, sy] of [
       [80.5, 30.2],
@@ -367,8 +362,8 @@ describe('the case from staging: continent seed 5, a diagonal bridge to a post o
       game.apply(l!.owner, {
         t: 'move',
         ids: [u.id],
-        x: 84,
-        y: 22,
+        x: 84 + 0.5,
+        y: 22 + 0.5,
         mode: 'move',
       });
       let travel = 0;
@@ -381,7 +376,7 @@ describe('the case from staging: continent seed 5, a diagonal bridge to a post o
         () => {
           travel += Math.hypot(u.x - last[0], u.y - last[1]);
           last = [u.x, u.y];
-          return arrived([u], 84, 22)();
+          return arrived([u], 84.5, 22.5)();
         },
         [u],
       );
@@ -444,17 +439,12 @@ describe("what stands at a bridge's end does not bar it (KAN-166)", () => {
         c.game.apply(0, {
           t: 'move',
           ids: [u.id],
-          x: to[0] | 0,
-          y: to[1] | 0,
+          x: to[0],
+          y: to[1],
           mode: 'move',
         });
-      const r = watch(
-        c.game,
-        c.lanes,
-        40,
-        us,
-        arrived(us, to[0] | 0, to[1] | 0, 2.5),
-      );
+      const r = watch(c.game, c.lanes, 40, us, arrived(us, to[0], to[1], 2.5));
+      c.game.step();
       expect(r.t).toBeLessThan(40);
     });
 
@@ -482,11 +472,11 @@ describe("what stands at a bridge's end does not bar it (KAN-166)", () => {
     c.game.apply(0, {
       t: 'move',
       ids: [u.id],
-      x: to[0] | 0,
-      y: to[1] | 0,
+      x: to[0],
+      y: to[1],
       mode: 'move',
     });
-    const r = watch(c.game, lanes, 50, [u], arrived([u], to[0] | 0, to[1] | 0));
+    const r = watch(c.game, lanes, 50, [u], arrived([u], to[0], to[1]));
     expect(r.t).toBeLessThan(50);
   });
 });
@@ -501,17 +491,11 @@ describe('who and how many cross (KAN-166)', () => {
     c.game.apply(0, {
       t: 'move',
       ids: us.map(u => u.id),
-      x: to[0] | 0,
-      y: to[1] | 0,
+      x: to[0],
+      y: to[1],
       mode: 'move',
     });
-    const r = watch(
-      c.game,
-      c.lanes,
-      60,
-      us,
-      arrived(us, to[0] | 0, to[1] | 0, 4),
-    );
+    const r = watch(c.game, c.lanes, 60, us, arrived(us, to[0], to[1], 4));
     expect(r.t).toBeLessThan(60);
   });
 
@@ -530,15 +514,15 @@ describe('who and how many cross (KAN-166)', () => {
       c.game.apply(0, {
         t: 'move',
         ids: east.map(u => u.id),
-        x: to[0] | 0,
-        y: to[1] | 0,
+        x: to[0],
+        y: to[1],
         mode: 'move',
       });
       c.game.apply(0, {
         t: 'move',
         ids: west.map(u => u.id),
-        x: from[0] | 0,
-        y: from[1] | 0,
+        x: from[0],
+        y: from[1],
         mode: 'move',
       });
       const r = watch(
@@ -547,8 +531,8 @@ describe('who and how many cross (KAN-166)', () => {
         60,
         [...east, ...west],
         () =>
-          arrived(east, to[0] | 0, to[1] | 0, 3)() &&
-          arrived(west, from[0] | 0, from[1] | 0, 3)(),
+          arrived(east, to[0], to[1], 3)() &&
+          arrived(west, from[0], from[1], 3)(),
       );
       expect(r.t, `${dx},${dy}`).toBeLessThan(60);
     }
@@ -568,17 +552,11 @@ describe('who and how many cross (KAN-166)', () => {
       c.game.apply(0, {
         t: 'move',
         ids: us.map(u => u.id),
-        x: to[0] | 0,
-        y: to[1] | 0,
+        x: to[0],
+        y: to[1],
         mode: 'move',
       });
-      const r = watch(
-        c.game,
-        c.lanes,
-        60,
-        us,
-        arrived(us, to[0] | 0, to[1] | 0, 3),
-      );
+      const r = watch(c.game, c.lanes, 60, us, arrived(us, to[0], to[1], 3));
       expect(r.t).toBeLessThan(60);
     });
 
@@ -601,7 +579,7 @@ describe('who and how many cross (KAN-166)', () => {
         if (k.dead || !wet(k.x, k.y)) continue;
         over++;
         // never off the road into the open water
-        expect(bridgeMap[(k.y | 0) * MAP_W + (k.x | 0)]).toBe(1);
+        expect(walkable(k.x, k.y)).toBe(true);
       }
     }
     expect(over, 'caravans drove over the bridge').toBeGreaterThan(0);
@@ -621,8 +599,8 @@ describe('orders across a bridge (KAN-166)', () => {
     c.game.apply(0, {
       t: 'move',
       ids: [u.id],
-      x: mid[0] | 0,
-      y: mid[1] | 0,
+      x: mid[0],
+      y: mid[1],
       mode: 'move',
     });
     const r = watch(c.game, c.lanes, 30, [u], () => !u.path?.length);
@@ -703,8 +681,8 @@ describe('a bridge that burns (KAN-166)', () => {
     c.game.apply(0, {
       t: 'move',
       ids: [u.id],
-      x: to[0] | 0,
-      y: to[1] | 0,
+      x: to[0],
+      y: to[1],
       mode: 'move',
     });
     // until it stands over the water
@@ -724,8 +702,8 @@ describe('a bridge that burns (KAN-166)', () => {
     c.game.apply(0, {
       t: 'move',
       ids: [u.id],
-      x: to[0] | 0,
-      y: to[1] | 0,
+      x: to[0],
+      y: to[1],
       mode: 'move',
     });
     for (let i = 0; i < 10; i++) c.game.step();
@@ -733,7 +711,8 @@ describe('a bridge that burns (KAN-166)', () => {
     for (let i = 0; i < 300; i++) {
       c.game.step();
       for (const b of [u, ...u.sol!])
-        if (wet(b.x, b.y)) expect.fail('in the water after its bridge burnt');
+        if (!walkable(b.x, b.y))
+          expect.fail('in the water after its bridge burnt');
     }
   });
 });
@@ -746,9 +725,7 @@ describe('bridges of generated maps can be walked from both ends (KAN-166)', () 
         for (let i = 0; i < 1500; i++) game.step();
         let bridges = 0;
         const links = G.links.filter(l =>
-          bridgeTiles(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y).some(
-            k => bridgeMap[k] === 1,
-          ),
+          bridgeLanes(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y).some(() => true),
         );
         const allLanes = links.flatMap(lanesOf);
         for (const l of links.slice(0, 6))
@@ -765,23 +742,17 @@ describe('bridges of generated maps can be walked from both ends (KAN-166)', () 
                 continue;
               }
               // (a start on another islet, cut off from the bridge: no way to test)
-              const way = findPath(
-                from[0] | 0,
-                from[1] | 0,
-                to[0] | 0,
-                to[1] | 0,
-              );
+              const way = findPath(from[0], from[1], to[0], to[1]);
               const end = way && way[way.length - 1];
-              if (!end || end[0] !== (to[0] | 0) || end[1] !== (to[1] | 0))
-                continue;
+              if (!end || end[0] !== to[0] || end[1] !== to[1]) continue;
               const snap = game.snapshot();
               G.players[l.owner].bot = false;
               const u = squad(l.owner, from[0], from[1], 3);
               game.apply(l.owner, {
                 t: 'move',
                 ids: [u.id],
-                x: to[0] | 0,
-                y: to[1] | 0,
+                x: to[0],
+                y: to[1],
                 mode: 'move',
               });
               const r = watch(
@@ -791,7 +762,7 @@ describe('bridges of generated maps can be walked from both ends (KAN-166)', () 
                 allLanes,
                 40,
                 [u],
-                arrived([u], to[0] | 0, to[1] | 0, 2),
+                arrived([u], to[0], to[1], 2),
                 [u],
               );
               expect(

@@ -8,12 +8,14 @@ import { Terrain } from '../src/sim/config/map';
 import { addBuilding, addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { bridgeLanes } from '../src/sim/systems/roads';
-import { bridgeMap, terrainMap } from '../src/sim/state';
+import { terrainMap } from '../src/sim/state';
+import { STRIP } from '../src/sim/systems/bridges';
+import { onLand, terrainChanged, walkable } from '../src/sim/world/terrain';
 
 const { MAP_W } = rules;
 
-/** the half width of the planks the map draws, tiles (12 px of a 20 px tile) */
-const PLANKS = 0.3;
+/** the half width of the planks the map draws, tiles */
+const PLANKS = 0.4;
 
 /**
  * Open plain with a river 3 tiles wide down x = 30..32 (y = 10..69); castles of seats 0 (20,40)
@@ -33,6 +35,7 @@ function river(a: [number, number], b: [number, number]) {
   for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
   for (let y = 10; y < 70; y++)
     for (let x = 30; x <= 32; x++) terrainMap[y * MAP_W + x] = Terrain.Water;
+  terrainChanged();
   G.players[0].hq.x = 20;
   G.players[0].hq.y = 40;
   G.players[1].hq.x = 70;
@@ -70,8 +73,8 @@ function offLane([x0, y0, x1, y1]: number[], x: number, y: number) {
   return Math.hypot(x - x0 - dx * t, y - y0 - dy * t);
 }
 
-const overWater = (u: Unit) =>
-  terrainMap[(u.y | 0) * MAP_W + (u.x | 0)] === Terrain.Water;
+/** off the land itself: over the water (on a bridge's planks, or in the water) */
+const overWater = (u: Unit) => !onLand(u.x, u.y);
 
 /**
  * Steps the match `secs` seconds; every tick, every live unit over the water must stand on a bridge
@@ -90,8 +93,7 @@ function watch(
     game.step();
     for (const u of game.world.units) {
       if (u.dead || !overWater(u)) continue;
-      const k = (u.y | 0) * MAP_W + (u.x | 0);
-      if (bridgeMap[k] !== 1) expect.fail(`unit ${u.id} in the water`);
+      if (!walkable(u.x, u.y)) expect.fail(`unit ${u.id} in the water`);
       const d = offLane(lane, u.x, u.y);
       worst = Math.max(worst, d);
       if (d > room)
@@ -103,8 +105,8 @@ function watch(
   return worst;
 }
 
-/** a squad of n drawn in single file is this wide: the middle within this of the line keeps it on */
-const ROOM = 0.06;
+/** over the water a unit's centre stays on the planks: within STRIP of the middle line (KAN-169) */
+const ROOM = STRIP + 1e-9;
 
 describe('bridge lanes (KAN-53)', () => {
   for (const [name, a, b] of [
@@ -123,8 +125,8 @@ describe('bridge lanes (KAN-53)', () => {
       game.apply(0, {
         t: 'move',
         ids: us.map(u => u.id),
-        x: 40,
-        y: b[1],
+        x: 40 + 0.5,
+        y: b[1] + 0.5,
         mode: 'move',
       });
       watch(game, lane, 50, ROOM, us);
@@ -137,8 +139,20 @@ describe('bridge lanes (KAN-53)', () => {
     const { game, lane } = river([26, 40], [35, 40]);
     const east = squad(0, 23, 40, 5);
     const west = squad(0, 38, 40, 5);
-    game.apply(0, { t: 'move', ids: [east.id], x: 40, y: 40, mode: 'move' });
-    game.apply(0, { t: 'move', ids: [west.id], x: 22, y: 40, mode: 'move' });
+    game.apply(0, {
+      t: 'move',
+      ids: [east.id],
+      x: 40 + 0.5,
+      y: 40 + 0.5,
+      mode: 'move',
+    });
+    game.apply(0, {
+      t: 'move',
+      ids: [west.id],
+      x: 22 + 0.5,
+      y: 40 + 0.5,
+      mode: 'move',
+    });
     watch(game, lane, 40, ROOM, [east, west]);
     expect(east.x).toBeGreaterThan(37);
     expect(west.x).toBeLessThan(25);
@@ -148,8 +162,20 @@ describe('bridge lanes (KAN-53)', () => {
     const { game, lane } = river([26, 40], [35, 40]);
     const ours = squad(0, 27, 40, 5);
     const foe = squad(1, 35, 40, 5);
-    game.apply(0, { t: 'move', ids: [ours.id], x: 40, y: 40, mode: 'amove' });
-    game.apply(1, { t: 'move', ids: [foe.id], x: 22, y: 40, mode: 'amove' });
+    game.apply(0, {
+      t: 'move',
+      ids: [ours.id],
+      x: 40 + 0.5,
+      y: 40 + 0.5,
+      mode: 'amove',
+    });
+    game.apply(1, {
+      t: 'move',
+      ids: [foe.id],
+      x: 22 + 0.5,
+      y: 40 + 0.5,
+      mode: 'amove',
+    });
     let met = false;
     for (let s = 0; s < 60 && !(ours.dead || foe.dead); s++) {
       watch(game, lane, 1, ROOM, [ours, foe]);
@@ -183,6 +209,7 @@ function shore() {
   for (let x = 31; x <= 35; x++) terrainMap[38 * MAP_W + x] = Terrain.Plain;
   for (let y = 20; y < 38; y++)
     for (let x = 30; x <= 36; x++) terrainMap[y * MAP_W + x] = Terrain.Mountain;
+  terrainChanged();
   G.players[0].hq.x = 20;
   G.players[0].hq.y = 40;
   G.players[1].hq.x = 70;
@@ -192,14 +219,19 @@ function shore() {
   recomputeNetwork();
   const lanes = bridgeLanes(terrainMap, 29, 39, 37, 39);
   expect(lanes.length).toBe(4);
-  // one row of planks: the strip beside them is land
-  for (let x = 30; x <= 36; x++) expect(bridgeMap[39 * MAP_W + x]).toBe(1);
-  for (let x = 30; x <= 36; x++) expect(bridgeMap[40 * MAP_W + x]).toBe(0);
+  // the planks along y = 39.5, the strip of land along y = 38.5, and no ground between them
+  for (const x of [31.5, 33.5, 35.5]) {
+    expect(walkable(x, 39.5)).toBe(true);
+    let land = false;
+    for (let y = 38; y < 38.9; y += 0.05) land ||= walkable(x, y);
+    expect(land).toBe(true);
+    expect(walkable(x, 39)).toBe(false);
+  }
   return { game, lane: [...lanes] as [number, number, number, number] };
 }
 
-const wet = (x: number, y: number) =>
-  terrainMap[(y | 0) * MAP_W + (x | 0)] === Terrain.Water;
+/** off the land itself (on the planks or in the water) */
+const wet = (x: number, y: number) => !onLand(x, y);
 
 /**
  * Steps the match `secs` seconds and watches every unit and soldier: whoever steps from the land
@@ -226,8 +258,7 @@ function watchEnds(
         const prev = was.get(b);
         was.set(b, [b.x, b.y]);
         if (!wet(b.x, b.y)) continue;
-        const k = (b.y | 0) * MAP_W + (b.x | 0);
-        if (bridgeMap[k] !== 1)
+        if (!walkable(b.x, b.y))
           expect.fail(`a body of unit ${u.id} in the water at ${b.x},${b.y}`);
         const d = offLane(lane, b.x, b.y);
         if (d > room)
@@ -256,8 +287,8 @@ describe('bridges are walked on and off at their ends (KAN-154)', () => {
     game.apply(0, {
       t: 'move',
       ids: us.map(u => u.id),
-      x: 44,
-      y: 39,
+      x: 44 + 0.5,
+      y: 39 + 0.5,
       mode: 'move',
     });
     watchEnds(game, lane, 20, ROOM, us);
@@ -273,8 +304,8 @@ describe('bridges are walked on and off at their ends (KAN-154)', () => {
     game.apply(0, {
       t: 'move',
       ids: us.map(u => u.id),
-      x: 44,
-      y: 39,
+      x: 44 + 0.5,
+      y: 39 + 0.5,
       mode: 'move',
     });
     watchEnds(game, lane, 40, ROOM, us);
@@ -284,7 +315,13 @@ describe('bridges are walked on and off at their ends (KAN-154)', () => {
   it('a squad sent to the middle of the planks gets there by an end, not from the strip beside', () => {
     const { game, lane } = shore();
     const u = squad(0, 28, 37, 3);
-    game.apply(0, { t: 'move', ids: [u.id], x: 33, y: 39, mode: 'move' });
+    game.apply(0, {
+      t: 'move',
+      ids: [u.id],
+      x: 33 + 0.5,
+      y: 39 + 0.5,
+      mode: 'move',
+    });
     watchEnds(game, lane, 25, ROOM, [u]);
     // (a place in the ranks on the planks moves to the land, KAN-59: the strip cannot be got at)
     expect(u.x < 30 || u.x > 37).toBe(true);
@@ -305,8 +342,20 @@ describe('fights on a bridge (KAN-154)', () => {
     const { game, lane } = river([26, 40], [35, 40]);
     const ours = squad(0, 27, 40, 5);
     const foe = squad(1, 35, 40, 5);
-    game.apply(0, { t: 'move', ids: [ours.id], x: 40, y: 40, mode: 'amove' });
-    game.apply(1, { t: 'move', ids: [foe.id], x: 22, y: 40, mode: 'amove' });
+    game.apply(0, {
+      t: 'move',
+      ids: [ours.id],
+      x: 40 + 0.5,
+      y: 40 + 0.5,
+      mode: 'amove',
+    });
+    game.apply(1, {
+      t: 'move',
+      ids: [foe.id],
+      x: 22 + 0.5,
+      y: 40 + 0.5,
+      mode: 'amove',
+    });
     let most = [0, 0];
     let mid = 0;
     let blows = 0;
@@ -335,16 +384,27 @@ describe('fights on a bridge (KAN-154)', () => {
     const { game, lane } = river([27, 38], [35, 42]);
     const ours = squad(0, 28, 38, 5);
     const foe = squad(1, 35, 42, 5);
-    game.apply(0, { t: 'move', ids: [ours.id], x: 40, y: 42, mode: 'amove' });
-    game.apply(1, { t: 'move', ids: [foe.id], x: 22, y: 38, mode: 'amove' });
+    game.apply(0, {
+      t: 'move',
+      ids: [ours.id],
+      x: 40 + 0.5,
+      y: 42 + 0.5,
+      mode: 'amove',
+    });
+    game.apply(1, {
+      t: 'move',
+      ids: [foe.id],
+      x: 22 + 0.5,
+      y: 38 + 0.5,
+      mode: 'amove',
+    });
     let most = 0;
     for (let i = 0; i < 800 && !(ours.dead || foe.dead); i++) {
       game.step();
       for (const u of [ours, foe])
         for (const s of u.sol || []) {
           if (!wet(s.x, s.y)) continue;
-          if (bridgeMap[(s.y | 0) * MAP_W + (s.x | 0)] !== 1)
-            expect.fail('a soldier in the water');
+          if (!walkable(s.x, s.y)) expect.fail('a soldier in the water');
           most = Math.max(most, offLane(lane, s.x, s.y));
         }
     }
@@ -358,7 +418,13 @@ describe('fights on a bridge (KAN-154)', () => {
     ours.hx = 1;
     ours.hy = 0;
     const foe = squad(1, 36, 40, 5);
-    game.apply(1, { t: 'move', ids: [foe.id], x: 22, y: 40, mode: 'amove' });
+    game.apply(1, {
+      t: 'move',
+      ids: [foe.id],
+      x: 22 + 0.5,
+      y: 40 + 0.5,
+      mode: 'amove',
+    });
     let most = [0, 0];
     for (let s = 0; s < 80 && !(ours.dead || foe.dead); s++) {
       watch(game, lane, 1, ROOM, [ours, foe]);
@@ -397,8 +463,8 @@ describe('stepping onto a bridge is a walk, not a jump (KAN-154)', () => {
       game.apply(0, {
         t: 'move',
         ids: us.map(u => u.id),
-        x: to[0],
-        y: to[1],
+        x: to[0] + 0.5,
+        y: to[1] + 0.5,
         mode: 'move',
       });
       const was = new Map<object, [number, number]>();

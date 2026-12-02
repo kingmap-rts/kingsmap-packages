@@ -51,7 +51,7 @@ import {
 import { diploTick, hostile } from './systems/diplomacy';
 import { banditLoot, sendCaravan, wagonTick } from './systems/logistics';
 import { convoyRoute, routeLeft, stepAlong } from './systems/roadTravel';
-import { byFile, keepOnBridges, passOnBridge, stepOk } from './systems/bridges';
+import { byFile, passOnBridge } from './systems/bridges';
 import {
   followPath,
   moveToward,
@@ -72,7 +72,7 @@ import { goodsTotal } from './util/resources';
 import { rand } from './util/rng';
 import { centerX, centerY, isDepot } from './world/entities';
 import { msg, notify, snapshot } from './world/events';
-import { openLine } from './world/terrain';
+import { openLine, walkable } from './world/terrain';
 import {
   dropUnitGrid,
   fileUnits,
@@ -417,7 +417,7 @@ export function update(dt: number) {
       u.chT = 0;
       // the fight held it back: it catches its mates up at full speed (KAN-61)
       u.gsp = 1;
-      if (u.dest) u.path = findPath(u.x | 0, u.y | 0, u.dest[0], u.dest[1]);
+      if (u.dest) u.path = findPath(u.x, u.y, u.dest[0], u.dest[1]);
       // its foe fell: it looks for the next one at once instead of standing by the others till the
       // next scan (KAN-61)
       acquireTarget(u);
@@ -452,7 +452,7 @@ export function update(dt: number) {
         chasing.add(u.id);
       } else {
         u.tgt = 0;
-        if (u.dest) u.path = findPath(u.x | 0, u.y | 0, u.dest[0], u.dest[1]);
+        if (u.dest) u.path = findPath(u.x, u.y, u.dest[0], u.dest[1]);
       }
     } else if (!wet && u.path && u.path.length) {
       // a group march: at the group's pace, so its units arrive together
@@ -522,7 +522,6 @@ export function update(dt: number) {
   }
   separate(started);
   stepSoldiers(dt);
-  keepOnBridges();
   for (const s of G.shots) s.t -= dt;
   G.shots = G.shots.filter(s => s.t > 0);
   for (const f of G.fx) f.t += dt;
@@ -676,7 +675,7 @@ function strikerOf(u: Unit, not: number): Unit | null {
   return best;
 }
 
-/** a way that ends this far from its foe's tile does not reach it (the foe stands across the water) */
+/** a way that ends this far from its foe does not reach it (the foe stands across the water) */
 const SHORT = 1.5;
 
 /**
@@ -688,10 +687,10 @@ function pathAfter(u: Unit, t: Entity, tx: number, ty: number, dt: number) {
   u.repath -= dt;
   if (!u.path || !u.path.length || u.repath <= 0) {
     u.repath = 1.5;
-    u.path = findPath(u.x | 0, u.y | 0, tx | 0, ty | 0);
+    u.path = findPath(u.x, u.y, tx, ty);
     const end = u.path && u.path.length ? u.path[u.path.length - 1] : null;
     const gone = end
-      ? dist(end[0] + 0.5, end[1] + 0.5, tx, ty) > SHORT
+      ? dist(end[0], end[1], tx, ty) > SHORT
       : !openLine(u.x, u.y, tx, ty);
     if (gone) {
       u.path = null;
@@ -724,7 +723,7 @@ function dropTarget(u: Unit) {
   u.chg = 0;
   u.chT = 0;
   u.gsp = 1;
-  if (u.dest) u.path = findPath(u.x | 0, u.y | 0, u.dest[0], u.dest[1]);
+  if (u.dest) u.path = findPath(u.x, u.y, u.dest[0], u.dest[1]);
 }
 
 /** how readily a unit gives way when two of a side bump: one standing about steps aside for one on
@@ -798,12 +797,12 @@ function separate(started: number) {
       const m = vecLen(px, py);
       const ka = ga && (capped ? ga * budget(i, m * ga) : ga);
       const kb = gb && (capped ? gb * budget(j, m * gb) : gb);
-      if (ka && stepOk(a.x, a.y, a.x - px * ka, a.y - py * ka)) {
+      if (ka && walkable(a.x - px * ka, a.y - py * ka)) {
         a.x -= px * ka;
         a.y -= py * ka;
         unitMoved(a);
       }
-      if (kb && stepOk(b.x, b.y, b.x + px * kb, b.y + py * kb)) {
+      if (kb && walkable(b.x + px * kb, b.y + py * kb)) {
         b.x += px * kb;
         b.y += py * kb;
         unitMoved(b);

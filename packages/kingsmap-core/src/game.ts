@@ -15,6 +15,8 @@ import { buildCheck } from './sim/commands/build';
 import { applyCommand } from './sim/commands/apply';
 import { stateHash } from './sim/hash';
 import { readLedger, reconcile, startLedger } from './sim/ledger';
+import { terrainChanged, walkable } from './sim/world/terrain';
+import { forestOf, navOf } from './sim/world/navmesh';
 import { activate, matchState } from './sim/state';
 import { allied, allyIds, hostile, pactOf } from './sim/systems/diplomacy';
 import { roadPreview } from './sim/systems/network';
@@ -118,6 +120,26 @@ export class Game {
     return applyCommand(seat, intent);
   }
 
+  /**
+   * Works out now what the first ticks would otherwise build (the walkable ground's mesh, the
+   * forests; KAN-169, about 0.1 s): call it while the match loads, so its first ticks run at the
+   * pace of the rest. Changes nothing the simulation computes.
+   */
+  prepare(): void {
+    this.use();
+    navOf(this.match.terrain);
+    forestOf(this.match.terrain);
+  }
+
+  /**
+   * Can troops stand at the point (x, y), tiles (KAN-169): on the walkable ground (clear of the
+   * painted water, the mountains and the map's edge) or a standing bridge's planks. Read only.
+   */
+  canStand(x: number, y: number): boolean {
+    this.use();
+    return walkable(x, y);
+  }
+
   /** State hash for desync checks and for verifying match statistics. */
   hash(): string {
     this.use();
@@ -196,6 +218,8 @@ export class Game {
 
   private use(): void {
     activate(this.match);
+    // (a map painted over after the match began: see terrainChanged)
+    terrainChanged();
   }
 }
 

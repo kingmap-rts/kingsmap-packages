@@ -63,8 +63,8 @@ export function applyCommand(seat: number, c: Intent): GameMessage | null {
     case 'move':
       (c.queue ? queueMove : orderMove)(
         orderable(c.ids),
-        c.x | 0,
-        c.y | 0,
+        c.x,
+        c.y,
         c.mode === 'move' ? 'move' : 'amove',
       );
       return null;

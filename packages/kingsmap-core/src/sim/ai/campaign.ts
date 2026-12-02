@@ -110,7 +110,7 @@ export function campaign(
       ),
     );
     if (foes > home + 2) {
-      orderMove(group, threat.x | 0, threat.y | 0);
+      orderMove(group, threat.x, threat.y);
       for (const u of group) {
         u.job = 'def';
         u.jobUntil = G.t + 20;
@@ -158,7 +158,7 @@ export function campaign(
   if (soldierCount(idleInf) >= 3 && group.length) {
     const fresh = idleInf.filter(u => u.job !== 'push');
     if (soldierCount(fresh) >= 3) {
-      orderMove(fresh, cx | 0, cy | 0);
+      orderMove(fresh, cx, cy);
       for (const u of fresh) {
         u.job = 'push';
         u.jobUntil = FOREVER;
@@ -170,7 +170,7 @@ export function campaign(
   // melted: fall back to the nearest own depot and start over
   if (soldierCount(group) < Math.max(3, ai.gPeak * 0.35)) {
     const h = nearestLinkedDepot(p.id, cx, cy) || p.hq;
-    orderMove(group, h.x, h.y, 'move');
+    orderMove(group, h.x + 0.5, h.y + 0.5, 'move');
     for (const u of group) {
       u.job = 'regroup';
       u.jobUntil = G.t + 25;
@@ -197,7 +197,7 @@ export function campaign(
     const free = group.filter(
       u => !u.tgt && !standsAt(u, tb!.x, tb!.y, group.length),
     );
-    orderMove(free, tb.x, tb.y);
+    orderMove(free, tb.x + 0.5, tb.y + 0.5);
     for (const u of free) {
       u.job = 'push';
       u.jobUntil = FOREVER;
@@ -220,7 +220,7 @@ export function campaign(
         !standsAt(u, tb!.x, tb!.y, group.length),
     );
     if (lag.length) {
-      orderMove(lag, tb.x, tb.y);
+      orderMove(lag, tb.x + 0.5, tb.y + 0.5);
       for (const u of lag) {
         u.job = 'push';
         u.jobUntil = FOREVER;
@@ -244,7 +244,7 @@ export function campaign(
       (!w.path || !w.path.length) &&
       dist(w.x, w.y, cx, cy) > 2.5
     ) {
-      orderMove([w], cx | 0, cy | 0, 'move');
+      orderMove([w], cx, cy, 'move');
       w.job = 'escort';
       w.jobUntil = FOREVER;
     }

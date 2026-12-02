@@ -10,8 +10,8 @@ import { findPath, walkWithin } from './pathfinding';
 import { takeable } from './capture';
 import { taskLive } from './sabotage';
 import { dist, segmentDist, tileIndex, vecLen } from '../util/geometry';
-import { walkable } from '../world/terrain';
-import { crossLine, laneDir, onLineOf } from './bridges';
+import { openLine, walkable } from '../world/terrain';
+import { laneDir, onLineOf } from './bridges';
 import { rand } from '../util/rng';
 import { lootCarried, centerX, centerY } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
@@ -127,17 +127,17 @@ export function wayTo(u: Unit, t: Entity, ordered: boolean): boolean {
   if (!melee(u)) return true;
   const tx = centerX(t);
   const ty = centerY(t);
-  if (crossLine(u.x, u.y, tx, ty)) return true;
+  if (openLine(u.x, u.y, tx, ty)) return true;
   const d = dist(u.x, u.y, tx, ty);
   const cap = ordered
     ? d * ORDER_DETOUR + ORDER_SLACK
     : d * LOOK_DETOUR + LOOK_SLACK;
-  return walkWithin(u.x | 0, u.y | 0, tx | 0, ty | 0, cap);
+  return walkWithin(u.x, u.y, tx, ty, cap);
 }
 
 /** a melee unit u reaches t from where it stands only with no water or mountain between them */
 export const bladeLine = (u: Unit, t: Entity) =>
-  !melee(u) || crossLine(u.x, u.y, centerX(t), centerY(t));
+  !melee(u) || openLine(u.x, u.y, centerX(t), centerY(t));
 
 /**
  * The four sides of a foe a melee unit fights from: front, left flank, right flank, rear. They are
@@ -273,7 +273,7 @@ const ROUND = 1.5;
  */
 function open(u: Unit, t: Unit, k: number, round = false) {
   const [x, y] = sideSpot(u, t, k);
-  if (!walkable(x | 0, y | 0)) return false;
+  if (!walkable(x, y)) return false;
   // a foe on a bridge has no flanks, and nobody walks round it over the planks: it is fought from
   // the end of the bridge one comes from (KAN-154)
   if (laneDir(t.x, t.y)) {
@@ -668,7 +668,7 @@ export function acquireTarget(u: Unit) {
   u.tgt = best ? best.id : 0;
   if (u.tgt !== had) u.slot = -1;
   if (had && !u.tgt && u.dest) {
-    u.path = findPath(u.x | 0, u.y | 0, u.dest[0], u.dest[1]);
+    u.path = findPath(u.x, u.y, u.dest[0], u.dest[1]);
   }
 }
 

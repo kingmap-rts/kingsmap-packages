@@ -7,11 +7,12 @@
  */
 import { MAP_H, MAP_W, Terrain } from '../config/map';
 import { vecLen } from '../util/geometry';
+import { inField } from '../world/field';
+import { waterOf } from '../world/navmesh';
 
 // enum codes read once: `Terrain.X` / `Deposit.X` go through CommonJS re-export getters, which cost
 // about a third of tick time when read per tile (KAN-88)
 const MOUNTAIN = Terrain.Mountain;
-const WATER = Terrain.Water;
 
 /** a point in tiles */
 export type RoadPt = [number, number];
@@ -184,6 +185,9 @@ const cacheOf = (terrain: ArrayLike<number> & object) => {
   return c;
 };
 
+/** forgets the routes worked out on a terrain (its codes changed: see terrainChanged) */
+export const forgetRoads = (terrain: object) => caches.delete(terrain);
+
 /**
  * The road from a to b (tile centres, in tiles): straight when nothing is in the way, otherwise
  * around the mountains. Always starts at a and ends at b. Do not change the returned array.
@@ -251,12 +255,9 @@ const SHORE = 0.3;
 /** half a bridge's width, tiles (the map's bridge tile is 12 px of a 20 px tile) */
 const BRIDGE_HALF = 0.3;
 
-const water = (terrain: ArrayLike<number>, x: number, y: number) =>
-  x >= 0 &&
-  y >= 0 &&
-  x < MAP_W &&
-  y < MAP_H &&
-  terrain[(y | 0) * MAP_W + (x | 0)] === WATER;
+/** is (x, y) over the water: the smooth water the map paints and troops keep off (KAN-169) */
+const water = (terrain: ArrayLike<number> & object, x: number, y: number) =>
+  x >= 0 && y >= 0 && x < MAP_W && y < MAP_H && inField(waterOf(terrain), x, y);
 
 /**
  * The stretches of the straight line p → q (in tiles) that a bridge spans: where it runs over
@@ -264,7 +265,7 @@ const water = (terrain: ArrayLike<number>, x: number, y: number) =>
  * on the shores. The map draws its bridges along these and the simulation lets troops walk them.
  */
 export function bridgeSpans(
-  terrain: ArrayLike<number>,
+  terrain: ArrayLike<number> & object,
   p: RoadPt,
   q: RoadPt,
 ): [number, number][] {

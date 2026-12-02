@@ -11,11 +11,11 @@ import {
   takeSoldiers,
 } from './soldiers';
 import { walkTo } from './movement';
+import { openLine } from '../world/terrain';
 import { findPath } from './pathfinding';
 import { dist } from '../util/geometry';
 import { addUnit } from '../world/entities';
 import { msg } from '../world/events';
-import { crossLine } from './bridges';
 
 export const squadSize = (type: UnitType) => (HEAVY_UNITS.has(type) ? 3 : 5);
 
@@ -223,12 +223,8 @@ const MERGE = 1.3;
 /** this near its squad a soldier walks straight at it instead of along a path, tiles */
 const STRAIGHT = 3;
 
-/**
- * nothing but walkable ground on the straight line from (x0, y0) to (x1, y1), and no bridge's side
- * crossed on it: the very test the walk there makes (crossLine; KAN-166: else the walk straight
- * there is refused at the planks and found again every tick)
- */
-const clearLine = crossLine;
+/** nothing but ground troops stand on along the straight line from (x0, y0) to (x1, y1) */
+const clearLine = openLine;
 
 /**
  * Every tick: soldiers on their way to a squad merge on arrival. A soldier heads for where its squad
@@ -252,21 +248,20 @@ export function joinTick() {
       continue;
     }
     if (d <= STRAIGHT && clearLine(u.x, u.y, t.x, t.y)) {
-      u.path = [[t.x | 0, t.y | 0]];
-      u.dest = [t.x | 0, t.y | 0];
+      u.path = [[t.x, t.y]];
+      u.dest = [t.x, t.y];
       u.end = [t.x, t.y];
       u.gsp = 1;
       continue;
     }
     // the squad marches off: meet it where it is going
-    const goal =
-      t.path && t.path.length && t.dest ? t.dest : [t.x | 0, t.y | 0];
+    const goal = t.path && t.path.length && t.dest ? t.dest : [t.x, t.y];
     const far =
       !u.dest ||
       Math.abs(u.dest[0] - goal[0]) > 1 ||
       Math.abs(u.dest[1] - goal[1]) > 1;
     if (!u.path || !u.path.length || far) {
-      u.path = findPath(u.x | 0, u.y | 0, goal[0], goal[1]);
+      u.path = findPath(u.x, u.y, goal[0], goal[1]);
       u.dest = [goal[0], goal[1]];
       u.end = null;
       u.gsp = 1;

@@ -2,16 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { MapKind } from '@kingmap-rts/kingsmap-types';
 import { createGame } from '../src/index';
 import { MAP_H, MAP_W, Terrain } from '../src/sim/config/map';
-import {
-  bridgeMap,
-  roadDist,
-  roadMap,
-  roadSum,
-  terrainMap,
-} from '../src/sim/state';
+import { terrainMap } from '../src/sim/state';
+import type { Tile } from '../src/sim/world/types';
+import { blankMap } from './support/blank';
 import { findPath } from '../src/sim/systems/pathfinding';
 import { openDiagonals } from '../src/sim/world/map-gen';
-import { walkable } from '../src/sim/world/terrain';
+import { terrainChanged, walkable } from '../src/sim/world/terrain';
 
 /**
  * KAN-136: an army sent across a narrow neck of land between two waters walked all the way round
@@ -21,12 +17,27 @@ import { walkable } from '../src/sim/world/terrain';
 
 /** the match's maps as open plain: no water, no roads, no bridges */
 function blank() {
-  createGame({ seed: 1, headless: true, humans: { 0: 'a' } });
-  terrainMap.fill(Terrain.Plain);
-  bridgeMap.fill(0);
-  roadMap.fill(0);
-  roadSum.fill(0);
-  roadDist.fill(1e6);
+  blankMap(createGame({ seed: 1, headless: true, humans: { 0: 'a' } }));
+}
+/** how long a path from (sx, sy) is, tiles */
+function length(sx: number, sy: number, p: Tile[]) {
+  let l = 0;
+  let [x, y] = [sx, sy];
+  for (const [nx, ny] of p) {
+    l += Math.hypot(nx - x, ny - y);
+    [x, y] = [nx, ny];
+  }
+  return l;
+}
+/** where a path from (sx, sy) crosses the row y = c (the x of the first crossing), or null */
+function crossesAt(sx: number, sy: number, p: Tile[], c: number) {
+  let [x, y] = [sx, sy];
+  for (const [nx, ny] of p) {
+    if ((y - c) * (ny - c) <= 0 && ny !== y)
+      return x + ((nx - x) * (c - y)) / (ny - y);
+    [x, y] = [nx, ny];
+  }
+  return null;
 }
 const water = (x: number, y: number) => {
   terrainMap[y * MAP_W + x] = Terrain.Water;
@@ -38,6 +49,7 @@ function neck(width: number) {
   blank();
   for (let y = 38; y <= 41; y++)
     for (let x = 0; x < MAP_W; x++) if (x < 60 || x >= 60 + width) water(x, y);
+  terrainChanged();
 }
 
 /** the same wall, crossed only by land that meets across a tile's corner */
@@ -48,31 +60,34 @@ function cornerNeck() {
   // at a corner, water on the other two tiles of every corner
   for (let k = 0; k < 4; k++)
     terrainMap[(38 + k) * MAP_W + 60 + k] = Terrain.Plain;
+  terrainChanged();
 }
 
 describe('a neck of land between two waters (KAN-136)', () => {
   it('a path crosses a 2-tile neck instead of walking round the water', () => {
     neck(2);
-    const p = findPath(60, 30, 61, 50)!;
+    const p = findPath(60.5, 30.5, 61.5, 50.5)!;
     expect(p).not.toBeNull();
-    expect(p[p.length - 1]).toEqual([61, 50]);
-    // straight through: 20 steps (the far side's end), nowhere near the way round the map's edge
-    expect(p.length).toBeLessThanOrEqual(21);
-    expect(p.some(([x, y]) => y === 40 && (x === 60 || x === 61))).toBe(true);
+    expect(p[p.length - 1]).toEqual([61.5, 50.5]);
+    // straight through, nowhere near the way round the map's edge
+    expect(length(60.5, 30.5, p)).toBeLessThanOrEqual(21);
+    const x = crossesAt(60.5, 30.5, p, 40)!;
+    expect(x).toBeGreaterThan(60);
+    expect(x).toBeLessThan(62);
   });
 
   it('a 1-tile neck is crossed too', () => {
     neck(1);
-    const p = findPath(55, 30, 66, 50)!;
-    expect(p[p.length - 1]).toEqual([66, 50]);
-    expect(p.length).toBeLessThan(30);
+    const p = findPath(55.5, 30.5, 66.5, 50.5)!;
+    expect(p[p.length - 1]).toEqual([66.5, 50.5]);
+    expect(length(55.5, 30.5, p)).toBeLessThan(30);
   });
 
-  it('land meeting only across corners is not crossed: A* never cuts a corner of water', () => {
-    // documented behaviour: a diagonal step needs both tiles beside it walkable (a unit is not a
-    // point, it would wade through the water at the corner), so such a neck is closed to troops
+  it('land meeting only across corners is not crossed: the water at each corner is open', () => {
+    // the painted water keeps a corner where two water tiles meet wet (field.ts: keepWater), so the
+    // land there does not join, and troops (who keep off the water's edge) cannot squeeze through
     cornerNeck();
-    const p = findPath(60, 30, 63, 50);
+    const p = findPath(60.5, 30.5, 63.5, 50.5);
     // the wall spans the whole map: no way across at all, the path ends on the near shore
     expect(p).not.toBeNull();
     const [ex, ey] = p![p!.length - 1];
@@ -84,6 +99,7 @@ describe('a neck of land between two waters (KAN-136)', () => {
     cornerNeck();
     const opened = openDiagonals();
     expect(opened).toBe(3);
+    terrainChanged();
     // every corner of the neck now has a second land tile beside it
     for (let k = 0; k < 3; k++) {
       const x = 60 + k;
@@ -93,20 +109,19 @@ describe('a neck of land between two waters (KAN-136)', () => {
       ).toBe(true);
     }
     // the wall's top and bottom rows are reached through the neck now
-    const p = findPath(60, 30, 63, 50)!;
-    expect(p[p.length - 1]).toEqual([63, 50]);
-    expect(p.length).toBeLessThanOrEqual(22);
+    const p = findPath(60.5, 30.5, 63.5, 50.5)!;
+    expect(p[p.length - 1]).toEqual([63.5, 50.5]);
+    expect(length(60.5, 30.5, p)).toBeLessThanOrEqual(22);
   });
 
   it('seed 7: the army north of the lake crosses the neck south instead of walking round it', () => {
     // the generated map of the sandbox's isthmus scene: the land north of a lake met the land south
     // of it only across the corner (7,62)-(8,63); the way round the lake took 66 steps
     createGame({ seed: 7, headless: true, humans: { 0: 'a' } });
-    expect(walkable(7, 62) && walkable(8, 63)).toBe(true);
-    expect(walkable(8, 62) || walkable(7, 63)).toBe(true);
-    const p = findPath(5, 56, 9, 68)!;
-    expect(p[p.length - 1]).toEqual([9, 68]);
-    expect(p.length).toBeLessThanOrEqual(16);
+    expect(walkable(7.5, 62.5) && walkable(8.5, 63.5)).toBe(true);
+    const p = findPath(5.5, 56.5, 9.5, 68.5)!;
+    expect(p[p.length - 1]).toEqual([9.5, 68.5]);
+    expect(length(5.5, 56.5, p)).toBeLessThanOrEqual(16);
   });
 
   it('mountains meeting across a corner stay closed (a wall of peaks is drawn as one)', () => {

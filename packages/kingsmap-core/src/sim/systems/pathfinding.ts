@@ -1,33 +1,32 @@
 /**
- * A* on the tile grid: a step costs the time it takes, so a forest is dearer and a road cheaper
- * (troops take a road when it goes their way). Scratch buffers are shared by all matches.
+ * Finding a way (KAN-169): A* over the walkable ground's convex pieces (navmesh.ts) and the nodes of
+ * the standing roads (ways.ts), then the way pulled taut across the portals between the pieces
+ * (the funnel), so it runs straight from corner to corner of the obstacles instead of from tile to
+ * tile. A step costs the time it takes: a forest is dearer, a road cheaper (troops take a road when
+ * it goes their way). A path is a list of points (tiles, not tile indices), the last one its goal.
+ * Scratch buffers are shared by all matches.
  */
 import type { Tile } from '../world/types';
-import { MAP_H, MAP_W, TILES, Terrain } from '../config/map';
 import { ROAD_PACE } from '../config/network';
-import { bridgeMap, roadDist, roadMap, roadSum, terrainMap } from '../state';
-import { tileIndex } from '../util/geometry';
-import { walkable } from '../world/terrain';
-import { stepBans } from './bridges';
+import { terrainMap } from '../state';
+import { sq } from '../util/geometry';
+import { sampleField } from '../world/field';
+import {
+  nearestIn,
+  nearestPoly,
+  navOf,
+  polyAt,
+  type NavMesh,
+  forestOf,
+} from '../world/navmesh';
+import { laneEnds, STRIP } from './bridges';
+import { ways, type Ways } from './ways';
+import { openLine } from '../world/terrain';
 
-// enum codes read once: `Terrain.X` / `Deposit.X` go through CommonJS re-export getters, which cost
-// about a third of tick time when read per tile (KAN-88)
-const FOREST = Terrain.Forest;
-
-export const gScore = new Float32Array(TILES);
-
-export const cameFrom = new Int32Array(TILES);
-
-export const seenIn = new Int32Array(TILES);
-
-export const closedIn = new Int32Array(TILES);
-
-export let searchNo = 0;
-
-/** tiles A* expanded since the last reset (not simulation state: benchmarks read it) */
+/** pieces and road nodes A* expanded since the last reset (not simulation state: benchmarks read it) */
 export const searchStats = { expanded: 0, settled: 0 };
 
-/** tiles the last findPath expanded (a group order reads it to tell open ground from a detour) */
+/** nodes the last findPath expanded (a group order reads it to tell open ground from a detour) */
 export let lastSearch = 0;
 
 export const heapKeys: number[] = [];
@@ -74,147 +73,588 @@ export function heapPop() {
   return top;
 }
 
-export function nearestPass(x: number, y: number): Tile | null {
-  x = Math.max(0, Math.min(MAP_W - 1, x | 0));
-  y = Math.max(0, Math.min(MAP_H - 1, y | 0));
-  if (walkable(x, y)) return [x, y];
-  for (let r = 1; r < 8; r++) {
-    let best: Tile | null = null;
-    let bd = 1e9;
-    for (let dy = -r; dy <= r; dy++)
-      for (let dx = -r; dx <= r; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-        if (walkable(x + dx, y + dy)) {
-          const d = dx * dx + dy * dy;
-          if (d < bd) {
-            bd = d;
-            best = [x + dx, y + dy];
-          }
-        }
-      }
-    if (best) return best;
-  }
-  return null;
-}
-
-export const NEIGHBOURS = [
-  [1, 0, 1],
-  [-1, 0, 1],
-  [0, 1, 1],
-  [0, -1, 1],
-  [1, 1, 1.414],
-  [1, -1, 1.414],
-  [-1, 1, 1.414],
-  [-1, -1, 1.414],
-];
-
-/**
- * the bit of each step of NEIGHBOURS in the bridges' bans (stepBans: no way on or off a bridge
- * across its side, KAN-154; a ban holds both ways, so a search back from a goal reads it too)
- */
-const STEP_BITS = NEIGHBOURS.map(([dx, dy]) => 1 << ((dy + 1) * 3 + dx + 1));
-
-const WATER = Terrain.Water;
-
-/** the tile k lies over the water under a standing bridge */
-const planks = (k: number) => bridgeMap[k] === 1 && terrainMap[k] === WATER;
-
-/**
- * Does the diagonal step from the tile cur at (cx, cy) by (dx, dy), between two tiles off the
- * bridges' water, cut the corner of a tile over it? Walked straight, it would cross a bridge's side
- * for a moment (and be sent back along the planks to their end): a way past a bridge's end goes
- * round that corner over the land (KAN-166).
- */
-function cutsPlanks(
-  cur: number,
-  cx: number,
-  cy: number,
-  dx: number,
-  dy: number,
-) {
-  const ni = cur + dy * MAP_W + dx;
-  if (planks(cur) || planks(ni)) return false;
-  return planks(cy * MAP_W + cx + dx) || planks((cy + dy) * MAP_W + cx);
-}
-
-/** a step onto a road tile costs this share of a step over open ground */
+/** a step through the forest costs this much more than over open ground */
+const FOREST_COST = 1.3;
+/** a step along a road costs this share of one over open ground */
 const ROAD_COST = 1 / ROAD_PACE;
 
-/** road tiles in the box x0..x1 × y0..y1 (inclusive, clipped to the map), from roadSum */
-function roadsIn(x0: number, y0: number, x1: number, y1: number) {
-  x0 = Math.max(0, x0);
-  y0 = Math.max(0, y0);
-  x1 = Math.min(MAP_W - 1, x1) + 1;
-  y1 = Math.min(MAP_H - 1, y1) + 1;
-  if (x0 >= x1 || y0 >= y1) return 0;
-  const W = MAP_W + 1;
-  return (
-    roadSum[y1 * W + x1] -
-    roadSum[y0 * W + x1] -
-    roadSum[y1 * W + x0] +
-    roadSum[y0 * W + x0]
-  );
-}
-
-/**
- * A lower bound of the cost from a tile to the goal `oct` away (octile) with roads about: a way off
- * the roads costs at least oct; a way by road walks at least `from` - 1.414 off-road to its first road
- * tile (the step onto it is a road step) and `to` from its last one to the goal, at full cost, and
- * the rest at ROAD_COST at best. Far from every road it is the plain estimate, near one it shrinks.
- */
-function roadEstimate(oct: number, from: number, to: number) {
-  const off = Math.max(0, from - 1.414) + to;
-  return Math.min(oct, oct * ROAD_COST + off * (1 - ROAD_COST));
-}
-
-/**
- * A group's guide (KAN-136): the cost of the cheapest walk from a tile to the group's target, for
- * every tile settled by one search back from the target (Dijkstra over the same step costs as A*).
- * It serves a group order twice. Its places in the ranks are taken only where the target is
- * reached by a short walk (not on the far bank of a river beside it), and every unit's A* to its
- * place uses it as an estimate: from a tile x to a place p, the walk is at least
- * field(x) - field(p) (else going on from p to the target would beat field(x)). That estimate never
- * overshoots and is as tight as the walk itself when p lies near the target, so A* walks straight
- * down the way round a lake instead of searching the whole shore first; the path it finds costs the
- * same as without it.
- */
-export const fieldD = new Float32Array(TILES);
-/** a tile's fieldD is final in the field with this number */
-export const fieldIn = new Int32Array(TILES);
-const fieldSeen = new Int32Array(TILES);
-const fieldNeed = new Int32Array(TILES);
+// scratch, grown to the biggest graph seen
+let gScore = new Float64Array(0);
+/** where the way entered each node (its point: a portal's middle, a road node, the start) */
+let enX = new Float64Array(0);
+let enY = new Float64Array(0);
+let fenX = new Float64Array(0);
+let fenY = new Float64Array(0);
+let cameFrom = new Int32Array(0);
+let seenIn = new Int32Array(0);
+let closedIn = new Int32Array(0);
+let searchNo = 0;
+let fieldD = new Float64Array(0);
+let fieldIn = new Int32Array(0);
+let fieldSeen = new Int32Array(0);
+let fieldNeed = new Int32Array(0);
 let fieldNo = 0;
+/** the graph the field arrays belong to (a field of another match's graph is never read) */
+let fieldOf: { m: NavMesh; w: Ways } | null = null;
+
+function room(n: number) {
+  if (gScore.length >= n) return;
+  const c = Math.max(n, gScore.length * 2);
+  gScore = new Float64Array(c);
+  enX = new Float64Array(c);
+  enY = new Float64Array(c);
+  fenX = new Float64Array(c);
+  fenY = new Float64Array(c);
+  cameFrom = new Int32Array(c);
+  seenIn = new Int32Array(c);
+  closedIn = new Int32Array(c);
+  fieldD = new Float64Array(c);
+  fieldIn = new Int32Array(c);
+  fieldSeen = new Int32Array(c);
+  fieldNeed = new Int32Array(c);
+  searchNo = 0;
+  fieldNo = 0;
+  fieldOf = null;
+}
+
+/** a step through the forest at (x, y) costs FOREST_COST, over open ground 1 */
+const going = (m: NavMesh, x: number, y: number) =>
+  sampleField(forestOf(terrainMap), x, y) >= 0.5 ? FOREST_COST : 1;
 
 /**
- * Searches back from (tx, ty) (a walkable tile) until every tile of `need` is settled (or found
- * out of reach), then `slack` further, and at least out to `floor` from the target. With a `box`
- * (x0, y0, x1, y1, inclusive) it never leaves that box. Returns the field's number (for fieldIn and
- * findPath's `guide`).
+ * calls f(neighbour, cost, ex, ey) for every way out of node i entered at (x, y): to a neighbouring
+ * piece through the middle of the portal between them (ex, ey: that middle), to a road node in the
+ * piece, along a road to the next node, off a road into the piece the node stands in. Measured from
+ * where the way came in, not from the pieces' centres (a piece may be 8 tiles across).
+ */
+function eachNext(
+  m: NavMesh,
+  w: Ways,
+  i: number,
+  x: number,
+  y: number,
+  plain: boolean,
+  f: (j: number, c: number, ex: number, ey: number) => void,
+) {
+  if (i < m.n) {
+    for (let k = m.adjAt[i]; k < m.adjAt[i + 1]; k++) {
+      const j = m.adjN[k];
+      const mx = (m.adjP[k * 4] + m.adjP[k * 4 + 2]) / 2;
+      const my = (m.adjP[k * 4 + 1] + m.adjP[k * 4 + 3]) / 2;
+      const d = Math.sqrt(sq(mx - x) + sq(my - y));
+      f(j, plain ? d : d * going(m, (x + mx) / 2, (y + my) / 2), mx, my);
+    }
+    const on = w.inPoly.get(i);
+    if (on)
+      for (const r of on) {
+        const d = Math.sqrt(sq(w.x[r] - x) + sq(w.y[r] - y));
+        f(
+          m.n + r,
+          plain ? d : d * going(m, (x + w.x[r]) / 2, (y + w.y[r]) / 2),
+          w.x[r],
+          w.y[r],
+        );
+      }
+  } else {
+    const r = i - m.n;
+    const nb = w.next[r];
+    const cs = w.cost[r];
+    for (let k = 0; k < nb.length; k++)
+      f(m.n + nb[k], plain ? cs[k] * ROAD_PACE : cs[k], w.x[nb[k]], w.y[nb[k]]);
+    const p = w.poly[r];
+    if (p >= 0) f(p, 0, w.x[r], w.y[r]);
+  }
+}
+
+/**
+ * Where the point (x, y) joins the graph: the piece it stands in (or the nearest one within reach),
+ * or, on a bridge's planks, the road nodes of the bridge either side of it. Each with the walk from
+ * the point to that node; `px, py` is the point moved onto the ground when it was off it.
+ */
+function anchors(
+  m: NavMesh,
+  w: Ways,
+  x: number,
+  y: number,
+): { ids: number[]; cost: number[]; px: number; py: number } | null {
+  const id = polyAt(m, x, y);
+  if (id >= 0) return { ids: [id], cost: [0], px: x, py: y };
+  // on a bridge: the road nodes along it either side of the point
+  const ids: number[] = [];
+  const cost: number[] = [];
+  let bd = Infinity;
+  let bx = x;
+  let by = y;
+  for (let r = 0; r < w.x.length; r++) {
+    for (const s of w.next[r]) {
+      if (s < r) continue;
+      const ax = w.x[r];
+      const ay = w.y[r];
+      const dx = w.x[s] - ax;
+      const dy = w.y[s] - ay;
+      const l2 = dx * dx + dy * dy;
+      let t = l2 ? ((x - ax) * dx + (y - ay) * dy) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const qx = ax + dx * t;
+      const qy = ay + dy * t;
+      const d = sq(qx - x) + sq(qy - y);
+      if (d < bd) {
+        bd = d;
+        bx = qx;
+        by = qy;
+        ids.length = 0;
+        cost.length = 0;
+        ids.push(m.n + r, m.n + s);
+        cost.push(
+          Math.sqrt(sq(ax - qx) + sq(ay - qy)) / ROAD_PACE,
+          Math.sqrt(sq(w.x[s] - qx) + sq(w.y[s] - qy)) / ROAD_PACE,
+        );
+      }
+    }
+  }
+  if (ids.length && bd <= sq(STRIP + 0.3)) return { ids, cost, px: bx, py: by };
+  const near = nearestPoly(m, x, y, 8);
+  if (!near) return null;
+  return { ids: [near.id], cost: [0], px: near.x, py: near.y };
+}
+
+/**
+ * A lower bound of the cost from a node to the goal `d` away (straight) with roads about: a way off
+ * the roads costs at least d; a way by road walks at least `from` to its first road node and `to`
+ * from its last one at full cost, and the rest at ROAD_COST at best.
+ */
+function roadEstimate(d: number, from: number, to: number) {
+  const off = Math.max(0, from - 1) + to;
+  return Math.min(d, d * ROAD_COST + off * (1 - ROAD_COST));
+}
+
+interface Search {
+  /** the goal was reached (else the node nearest to it is the way's end) */
+  found: boolean;
+  end: number;
+  /** nodes from the first after the start to `end` */
+  nodes: number[];
+  sx: number;
+  sy: number;
+  gx: number;
+  gy: number;
+}
+
+/**
+ * A* from (sx, sy) to (gx, gy). `plain`: costs are lengths (no forest, no road), and with `cap` a
+ * node whose cheapest finish lies past it is dropped. `guide`: a field (guideField) to tighten the
+ * estimate. Null when either point has no ground near.
+ */
+function search(
+  sx: number,
+  sy: number,
+  gx: number,
+  gy: number,
+  plain: boolean,
+  cap: number,
+  guide: number,
+): Search | null {
+  const m = navOf(terrainMap);
+  const w = ways();
+  const total = m.n + w.x.length;
+  room(total);
+  const s = anchors(m, w, sx, sy);
+  const t = anchors(m, w, gx, gy);
+  if (!s || !t) return null;
+  gx = t.px;
+  gy = t.py;
+  searchNo++;
+  const no = searchNo;
+  heapKeys.length = 0;
+  heapVals.length = 0;
+  // the goal is a virtual node: from a piece it stands in, the walk from where the way entered
+  // that piece to it; from a road node of its bridge, along the planks
+  const goalCost = new Map<number, number>();
+  t.ids.forEach((id, i) => goalCost.set(id, id < m.n ? -1 : t.cost[i]));
+  const roads = !plain && w.x.length > 0;
+  const toRoad = roads
+    ? Math.min(...t.ids.map(id => (id < m.n ? w.roadDist[id] : 0)))
+    : 0;
+  const base = guide && guideOk(m, w) ? fieldAtNode(guide, t.ids) : -1;
+  const est = (i: number, x: number, y: number) => {
+    const d = Math.sqrt(sq(x - gx) + sq(y - gy));
+    let e = roads ? roadEstimate(d, i < m.n ? w.roadDist[i] : 0, toRoad) : d;
+    if (base >= 0 && fieldIn[i] === guide) e = Math.max(e, fieldD[i] - base);
+    return e;
+  };
+  // where each start node is entered: the start itself in its piece, the node on its bridge
+  s.ids.forEach((id, i) => {
+    const g = s.cost[i];
+    if (seenIn[id] !== no || g < gScore[id]) {
+      const x = id < m.n ? s.px : w.x[id - m.n];
+      const y = id < m.n ? s.py : w.y[id - m.n];
+      seenIn[id] = no;
+      gScore[id] = g;
+      enX[id] = x;
+      enY[id] = y;
+      cameFrom[id] = -1;
+      heapPush(id, g + est(id, x, y));
+    }
+  });
+  let best = s.ids[0];
+  let bestH = Infinity;
+  let bestDone = Infinity;
+  let doneAt = -1;
+  let it = 0;
+  while (heapKeys.length && it++ < total * 4) {
+    const top = heapVals[0];
+    const cur = heapPop();
+    if (closedIn[cur] === no) continue;
+    // done once nothing left in the heap can beat the best finish found
+    if (doneAt >= 0 && top >= bestDone) break;
+    closedIn[cur] = no;
+    searchStats.expanded++;
+    const g = gScore[cur];
+    const cx = enX[cur];
+    const cy = enY[cur];
+    const fin = goalCost.get(cur);
+    if (fin !== undefined) {
+      const f = fin < 0 ? Math.sqrt(sq(cx - gx) + sq(cy - gy)) : fin;
+      if (g + f < bestDone) {
+        bestDone = g + f;
+        doneAt = cur;
+      }
+    }
+    const h = Math.sqrt(sq(cx - gx) + sq(cy - gy));
+    if (h < bestH) {
+      bestH = h;
+      best = cur;
+    }
+    eachNext(m, w, cur, cx, cy, plain, (j, c, jx, jy) => {
+      if (closedIn[j] === no) return;
+      const ng = g + c;
+      if (seenIn[j] === no && ng >= gScore[j]) return;
+      const f = ng + est(j, jx, jy);
+      if (cap < Infinity && f > cap) return;
+      seenIn[j] = no;
+      gScore[j] = ng;
+      enX[j] = jx;
+      enY[j] = jy;
+      cameFrom[j] = cur;
+      heapPush(j, f);
+    });
+  }
+  lastSearch = it;
+  heapKeys.length = 0;
+  heapVals.length = 0;
+  const found = doneAt >= 0;
+  const end = found ? doneAt : best;
+  const nodes: number[] = [];
+  for (let c = end; c !== -1; c = cameFrom[c]) nodes.push(c);
+  nodes.reverse();
+  return { found, end, nodes, sx: s.px, sy: s.py, gx, gy };
+}
+
+/** the cross product of (b - a) and (c - a): which side of a→b the point c lies */
+const side = (
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+
+/**
+ * The way from (ax, ay) through the pieces `run` (each next to the one before) to (bx, by), pulled
+ * taut across their portals (the simple stupid funnel): the corners it turns at, then (bx, by).
+ */
+function funnel(
+  m: NavMesh,
+  run: number[],
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  out: Tile[],
+) {
+  const from = out.length;
+  // the portals, each as its left and right end seen walking from one piece into the next
+  const L: number[] = [ax, ay];
+  const R: number[] = [ax, ay];
+  for (let i = 0; i + 1 < run.length; i++) {
+    const a = run[i];
+    const b = run[i + 1];
+    let p = -1;
+    for (let k = m.adjAt[a]; k < m.adjAt[a + 1]; k++)
+      if (m.adjN[k] === b) {
+        p = k;
+        break;
+      }
+    if (p < 0) continue;
+    const x0 = m.adjP[p * 4];
+    const y0 = m.adjP[p * 4 + 1];
+    const x1 = m.adjP[p * 4 + 2];
+    const y1 = m.adjP[p * 4 + 3];
+    // walking from a's centre out through the portal's middle, the end on the left has the
+    // greater side
+    const mx = (x0 + x1) / 2;
+    const my = (y0 + y1) / 2;
+    if (
+      side(m.cx[a], m.cy[a], mx, my, x0, y0) >
+      side(m.cx[a], m.cy[a], mx, my, x1, y1)
+    ) {
+      L.push(x0, y0);
+      R.push(x1, y1);
+    } else {
+      L.push(x1, y1);
+      R.push(x0, y0);
+    }
+  }
+  L.push(bx, by);
+  R.push(bx, by);
+  const n = L.length / 2;
+  let apx = ax;
+  let apy = ay;
+  let lx = L[0];
+  let ly = L[1];
+  let rx = R[0];
+  let ry = R[1];
+  let li = 0;
+  let ri = 0;
+  for (let i = 1; i < n; i++) {
+    const plx = L[i * 2];
+    const ply = L[i * 2 + 1];
+    const prx = R[i * 2];
+    const pry = R[i * 2 + 1];
+    // the right side: tighten it, or the funnel crosses over and the left end is a corner
+    if (side(apx, apy, rx, ry, prx, pry) >= 0) {
+      if ((apx === rx && apy === ry) || side(apx, apy, lx, ly, prx, pry) < 0) {
+        rx = prx;
+        ry = pry;
+        ri = i;
+      } else {
+        out.push([lx, ly]);
+        apx = lx;
+        apy = ly;
+        rx = lx;
+        ry = ly;
+        ri = li;
+        i = li;
+        continue;
+      }
+    }
+    // the left side, the same mirrored
+    if (side(apx, apy, lx, ly, plx, ply) <= 0) {
+      if ((apx === lx && apy === ly) || side(apx, apy, rx, ry, plx, ply) > 0) {
+        lx = plx;
+        ly = ply;
+        li = i;
+      } else {
+        out.push([rx, ry]);
+        apx = rx;
+        apy = ry;
+        lx = rx;
+        ly = ry;
+        li = ri;
+        i = ri;
+        continue;
+      }
+    }
+  }
+  const last = out[out.length - 1];
+  if (!last || last[0] !== bx || last[1] !== by) out.push([bx, by]);
+  smooth(out, from, ax, ay);
+}
+
+/**
+ * Drops the corners of out[from..] that the way does not need: from each point kept (the first
+ * being (ax, ay)), on straight to the farthest later point in plain sight. The funnel pulls the way
+ * taut inside the pieces A* chose; this pulls it taut across them too.
+ */
+function smooth(out: Tile[], from: number, ax: number, ay: number) {
+  const pts = out.splice(from);
+  let cx = ax;
+  let cy = ay;
+  let i = 0;
+  while (i < pts.length) {
+    let j = pts.length - 1;
+    while (j > i && !openLine(cx, cy, pts[j][0], pts[j][1], STRAIGHT_MARGIN))
+      j--;
+    out.push(pts[j]);
+    [cx, cy] = pts[j];
+    i = j + 1;
+  }
+}
+
+/** a corner is dropped only for a line this much clearer of the edge than a stand needs, tiles
+ * (on the mesh's own edge: the line never grazes a corner the funnel turned at) */
+const STRAIGHT_MARGIN = 0.05;
+
+/** two points of a way closer than this are one, tiles */
+const SAME = 0.1;
+
+/** the points of a found way: the runs of pieces pulled taut, the road nodes as they stand */
+function pointsOf(
+  m: NavMesh,
+  w: Ways,
+  sr: Search,
+  gx: number,
+  gy: number,
+): Tile[] {
+  const out: Tile[] = [];
+  let ax = sr.sx;
+  let ay = sr.sy;
+  let run: number[] = [];
+  for (const id of sr.nodes) {
+    if (id < m.n) {
+      run.push(id);
+      continue;
+    }
+    const r = id - m.n;
+    if (run.length) {
+      funnel(m, run, ax, ay, w.x[r], w.y[r], out);
+      run = [];
+    } else out.push([w.x[r], w.y[r]]);
+    ax = w.x[r];
+    ay = w.y[r];
+  }
+  if (run.length) funnel(m, run, ax, ay, gx, gy, out);
+  else out.push([gx, gy]);
+  // no two points within a hair of each other (the later kept: the goal stays exact), none on the
+  // start itself
+  const clean: Tile[] = [];
+  let px = sr.sx;
+  let py = sr.sy;
+  for (const p of out) {
+    if (sq(p[0] - px) + sq(p[1] - py) < SAME * SAME) {
+      if (clean.length) clean[clean.length - 1] = p;
+      else if (sq(p[0] - sr.sx) + sq(p[1] - sr.sy) < 1e-18) continue;
+      else clean.push(p);
+    } else clean.push(p);
+    px = p[0];
+    py = p[1];
+  }
+  return clean;
+}
+
+/**
+ * The way from (sx, sy) to (tx, ty) (points, tiles): the points to walk through, the last the goal
+ * (or, when the goal cannot be reached, the point nearest to it that can). Null when the start or
+ * the goal has no ground near, or the start already stands at the nearest point. `guide`: a group's
+ * field (guideField) to steer the search.
+ */
+export function findPath(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  guide = 0,
+): Tile[] | null {
+  lastSearch = 0;
+  const sr = search(sx, sy, tx, ty, false, Infinity, guide);
+  if (!sr) return null;
+  const m = navOf(terrainMap);
+  const w = ways();
+  let gx = sr.gx;
+  let gy = sr.gy;
+  if (!sr.found) {
+    // out of reach: to the point of the nearest node's piece nearest to the goal
+    const e = sr.end;
+    if (e < m.n) [gx, gy] = nearestIn(m.poly[e], gx, gy);
+    else {
+      gx = w.x[e - m.n];
+      gy = w.y[e - m.n];
+    }
+  }
+  const p = pointsOf(m, w, sr, gx, gy);
+  return p.length ? p : null;
+}
+
+/**
+ * Is there a walk from (sx, sy) to (tx, ty) no longer than `cap` tiles (over the land and the
+ * standing bridges)? Lengths only (a road or a forest does not change how far it is); the search
+ * drops every node whose cheapest finish lies past the cap, so a river with no bridge near costs
+ * only the ground round the start.
+ */
+export function walkWithin(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  cap: number,
+): boolean {
+  if (sq(sx - tx) + sq(sy - ty) > cap * cap) return false;
+  // in plain sight: the straight way, no search
+  if (openLine(sx, sy, tx, ty)) return true;
+  const sr = search(sx, sy, tx, ty, true, cap + 2, 0);
+  if (!sr || !sr.found) return false;
+  const m = navOf(terrainMap);
+  const w = ways();
+  const p = pointsOf(m, w, sr, sr.gx, sr.gy);
+  let l = 0;
+  let x = sr.sx;
+  let y = sr.sy;
+  for (const [px, py] of p) {
+    l += Math.sqrt(sq(px - x) + sq(py - y));
+    x = px;
+    y = py;
+  }
+  return l <= cap;
+}
+
+/** the field's arrays still belong to the active match's graph */
+const guideOk = (m: NavMesh, w: Ways) =>
+  !!fieldOf && fieldOf.m === m && fieldOf.w === w;
+
+/** the smallest field value of the nodes `ids` (-1 when the field settled none) */
+function fieldAtNode(no: number, ids: readonly number[]) {
+  let d = -1;
+  for (const id of ids)
+    if (fieldIn[id] === no && (d < 0 || fieldD[id] < d)) d = fieldD[id];
+  return d;
+}
+
+/**
+ * A group's guide (KAN-136): the cost of the cheapest walk from a node to the group's target, for
+ * every node settled by one search back from the target (Dijkstra over the same costs as A*). Its
+ * places in the ranks are taken only where the target is reached by a short walk (not on the far
+ * bank of a river beside it), and every unit's A* to its place uses it as an estimate. Searches
+ * until every point of `need` is settled (or found out of reach), then `slack` further, and at
+ * least out to `floor`. Returns the field's number (for fieldAt and findPath's `guide`); 0 when the
+ * target has no ground near.
  */
 export function guideField(
   tx: number,
   ty: number,
-  need: readonly number[],
+  need: readonly (readonly [number, number])[],
   slack: number,
   floor: number,
-  box?: readonly [number, number, number, number],
 ): number {
+  const m = navOf(terrainMap);
+  const w = ways();
+  const total = m.n + w.x.length;
+  room(total);
+  const t = anchors(m, w, tx, ty);
+  if (!t) return 0;
   fieldNo++;
   const no = fieldNo;
-  const ban = stepBans();
+  fieldOf = { m, w };
   let left = 0;
-  for (const k of need)
-    if (fieldNeed[k] !== no) {
-      fieldNeed[k] = no;
-      left++;
-    }
+  for (const [x, y] of need) {
+    const a = anchors(m, w, x, y);
+    if (!a) continue;
+    for (const id of a.ids)
+      if (fieldNeed[id] !== no) {
+        fieldNeed[id] = no;
+        left++;
+      }
+  }
   let limit = left ? Infinity : floor;
-  const t = tileIndex(tx, ty);
   heapKeys.length = 0;
   heapVals.length = 0;
-  fieldD[t] = 0;
-  fieldSeen[t] = no;
-  heapPush(t, 0);
+  t.ids.forEach((id, i) => {
+    fieldD[id] = t.cost[i];
+    fieldSeen[id] = no;
+    fenX[id] = id < m.n ? t.px : w.x[id - m.n];
+    fenY[id] = id < m.n ? t.py : w.y[id - m.n];
+    heapPush(id, t.cost[i]);
+  });
   while (heapKeys.length) {
     const cur = heapPop();
     if (fieldIn[cur] === no) continue;
@@ -224,223 +664,60 @@ export function guideField(
     searchStats.settled++;
     if (fieldNeed[cur] === no && --left === 0)
       limit = Math.max(d + slack, floor);
-    const cx = cur % MAP_W;
-    const cy = (cur / MAP_W) | 0;
-    // a unit steps from the neighbour onto cur: the step costs what entering cur costs
-    const enter =
-      roadMap[cur] === 1 ? ROAD_COST : terrainMap[cur] === FOREST ? 1.3 : 1;
-    const banned = ban[cur];
-    for (let q = 0; q < 8; q++) {
-      const [dx, dy, c] = NEIGHBOURS[q];
-      if (banned & STEP_BITS[q]) continue;
-      const nx = cx + dx;
-      const ny = cy + dy;
-      if (box && (nx < box[0] || ny < box[1] || nx > box[2] || ny > box[3]))
-        continue;
-      if (!walkable(nx, ny)) continue;
-      if (dx && dy && (!walkable(cx + dx, cy) || !walkable(cx, cy + dy)))
-        continue;
-      if (dx && dy && cutsPlanks(cur, cx, cy, dx, dy)) continue;
-      const ni = tileIndex(nx, ny);
-      if (fieldIn[ni] === no) continue;
-      const nd = d + c * enter;
-      if (fieldSeen[ni] !== no || nd < fieldD[ni]) {
-        fieldSeen[ni] = no;
-        fieldD[ni] = nd;
-        heapPush(ni, nd);
+    eachNext(m, w, cur, fenX[cur], fenY[cur], false, (j, c, jx, jy) => {
+      if (fieldIn[j] === no) return;
+      const nd = d + c;
+      if (fieldSeen[j] !== no || nd < fieldD[j]) {
+        fieldSeen[j] = no;
+        fieldD[j] = nd;
+        fenX[j] = jx;
+        fenY[j] = jy;
+        heapPush(j, nd);
       }
-    }
+    });
   }
   heapKeys.length = 0;
   heapVals.length = 0;
   return no;
 }
 
-/** the walk from tile k to the field's target, or -1 where the field did not settle it */
-export const fieldAt = (no: number, k: number) =>
-  fieldIn[k] === no ? fieldD[k] : -1;
-
-export function findPath(
-  sx: number,
-  sy: number,
-  tx: number,
-  ty: number,
-  guide = 0,
-): Tile[] | null {
-  lastSearch = 0;
-  const s = nearestPass(sx, sy);
-  const t = nearestPass(tx, ty);
-  if (!s || !t) return null;
-  [sx, sy] = s;
-  [tx, ty] = t;
-  const si = tileIndex(sx, sy);
-  const ti = tileIndex(tx, ty);
-  if (si === ti) return [[tx, ty]];
-  const ban = stepBans();
-  // The straight way is the goal's distance only where every step costs at least 1; with a road
-  // near (in the box of start and goal, widened by a share of the trip: a road farther off is never
-  // worth the walk to it) a step may cost ROAD_COST, so the estimate shrinks to stay below the cost
-  // and the search still finds the bend off to the road. Without one the search is exactly the
-  // quick one over open ground.
-  const ox = Math.abs(sx - tx);
-  const oy = Math.abs(sy - ty);
-  const m = 2 + ((Math.max(ox, oy) * 0.15) | 0);
-  const roads =
-    roadsIn(
-      Math.min(sx, tx) - m,
-      Math.min(sy, ty) - m,
-      Math.max(sx, tx) + m,
-      Math.max(sy, ty) + m,
-    ) > 0;
-  // the goal's own walk from the nearest road: no way by road avoids it
-  const toRoad = roadDist[ti];
-  // a group's field settled the goal: field(x) - field(goal) is a second estimate (see fieldD)
-  const base = guide && fieldIn[ti] === guide ? fieldD[ti] : -1;
-  searchNo++;
-  heapKeys.length = 0;
-  heapVals.length = 0;
-  gScore[si] = 0;
-  seenIn[si] = searchNo;
-  cameFrom[si] = -1;
-  heapPush(si, 0);
-  // every pop expands a tile once or drops a stale entry, and a tile pushes at most 8:
-  // the search always finishes, the cap only guards against a broken heap
-  let it = 0;
-  let found = false;
-  // the explored tile nearest to the goal: an unreachable goal still gets a path to its edge
-  let best = si;
-  let bestH = 1e9;
-  while (heapKeys.length && it++ < TILES * 8) {
-    const cur = heapPop();
-    if (cur === ti) {
-      found = true;
-      break;
-    }
-    if (closedIn[cur] === searchNo) continue;
-    closedIn[cur] = searchNo;
-    searchStats.expanded++;
-    const cx = cur % MAP_W;
-    const cy = (cur / MAP_W) | 0;
-    const hx = Math.abs(cx - tx);
-    const hy = Math.abs(cy - ty);
-    const h = Math.max(hx, hy) + 0.414 * Math.min(hx, hy);
-    if (h < bestH) {
-      bestH = h;
-      best = cur;
-    }
-    const banned = ban[cur];
-    for (let q = 0; q < 8; q++) {
-      const [dx, dy, c] = NEIGHBOURS[q];
-      if (banned & STEP_BITS[q]) continue;
-      const nx = cx + dx;
-      const ny = cy + dy;
-      if (!walkable(nx, ny)) continue;
-      if (dx && dy && (!walkable(cx + dx, cy) || !walkable(cx, cy + dy)))
-        continue;
-      if (dx && dy && cutsPlanks(cur, cx, cy, dx, dy)) continue;
-      const ni = tileIndex(nx, ny);
-      if (closedIn[ni] === searchNo) continue;
-      const ng =
-        gScore[cur] +
-        c *
-          (roadMap[ni] === 1 ? ROAD_COST : terrainMap[ni] === FOREST ? 1.3 : 1);
-      if (seenIn[ni] !== searchNo || ng < gScore[ni]) {
-        seenIn[ni] = searchNo;
-        gScore[ni] = ng;
-        cameFrom[ni] = cur;
-        const ax = Math.abs(nx - tx);
-        const ay = Math.abs(ny - ty);
-        let est = roads
-          ? roadEstimate(
-              Math.max(ax, ay) + 0.414 * Math.min(ax, ay),
-              roadDist[ni],
-              toRoad,
-            )
-          : Math.max(ax, ay) + 0.414 * Math.min(ax, ay);
-        if (base >= 0 && fieldIn[ni] === guide)
-          est = Math.max(est, fieldD[ni] - base);
-        heapPush(ni, ng + est);
-      }
-    }
-  }
-  lastSearch = it;
-  const end = found ? ti : best;
-  if (end === si) return null;
-  const out: Tile[] = [];
-  let c = end;
-  while (c !== si && c !== -1) {
-    out.push([c % MAP_W, (c / MAP_W) | 0]);
-    c = cameFrom[c];
-  }
-  out.reverse();
-  return out;
+/** the walk from (x, y) to the field's target, or -1 where the field did not settle its ground */
+export function fieldAt(no: number, x: number, y: number) {
+  if (!no) return -1;
+  const m = navOf(terrainMap);
+  const w = ways();
+  if (!guideOk(m, w)) return -1;
+  const a = anchors(m, w, x, y);
+  if (!a) return -1;
+  let d = -1;
+  a.ids.forEach((id, i) => {
+    if (fieldIn[id] !== no) return;
+    const v =
+      id < m.n
+        ? fieldD[id] + Math.sqrt(sq(a.px - fenX[id]) + sq(a.py - fenY[id]))
+        : fieldD[id] + a.cost[i];
+    if (d < 0 || v < d) d = v;
+  });
+  return d;
 }
 
-/**
- * Is there a walk from tile (sx, sy) to tile (tx, ty) no longer than `cap` tiles (over the land and
- * the standing bridges)? A* that drops every step whose cheapest finish lies past the cap, so a
- * river with no bridge near costs only the few tiles round the start. Step costs are plain lengths
- * (a road or a forest does not change how far it is).
- */
-export function walkWithin(
-  sx: number,
-  sy: number,
-  tx: number,
-  ty: number,
-  cap: number,
-): boolean {
-  const s = nearestPass(sx, sy);
-  const t = nearestPass(tx, ty);
-  if (!s || !t) return false;
-  [sx, sy] = s;
-  [tx, ty] = t;
-  const si = tileIndex(sx, sy);
-  const ti = tileIndex(tx, ty);
-  if (si === ti) return true;
-  const ban = stepBans();
-  searchNo++;
-  heapKeys.length = 0;
-  heapVals.length = 0;
-  gScore[si] = 0;
-  seenIn[si] = searchNo;
-  heapPush(si, 0);
-  let found = false;
-  while (heapKeys.length) {
-    const cur = heapPop();
-    if (cur === ti) {
-      found = true;
-      break;
-    }
-    if (closedIn[cur] === searchNo) continue;
-    closedIn[cur] = searchNo;
-    searchStats.expanded++;
-    const cx = cur % MAP_W;
-    const cy = (cur / MAP_W) | 0;
-    const banned = ban[cur];
-    for (let q = 0; q < 8; q++) {
-      const [dx, dy, c] = NEIGHBOURS[q];
-      if (banned & STEP_BITS[q]) continue;
-      const nx = cx + dx;
-      const ny = cy + dy;
-      if (!walkable(nx, ny)) continue;
-      if (dx && dy && (!walkable(cx + dx, cy) || !walkable(cx, cy + dy)))
-        continue;
-      if (dx && dy && cutsPlanks(cur, cx, cy, dx, dy)) continue;
-      const ni = tileIndex(nx, ny);
-      if (closedIn[ni] === searchNo) continue;
-      const ng = gScore[cur] + c;
-      const ax = Math.abs(nx - tx);
-      const ay = Math.abs(ny - ty);
-      const f = ng + Math.max(ax, ay) + 0.414 * Math.min(ax, ay);
-      if (f > cap) continue;
-      if (seenIn[ni] !== searchNo || ng < gScore[ni]) {
-        seenIn[ni] = searchNo;
-        gScore[ni] = ng;
-        heapPush(ni, f);
-      }
-    }
+/** the walkable point nearest to (x, y) within `r` tiles (itself on the ground or a bridge), or null */
+export function nearestPass(x: number, y: number, r = 8): Tile | null {
+  const m = navOf(terrainMap);
+  const id = polyAt(m, x, y);
+  if (id >= 0) return [x, y];
+  const lanes = laneEnds();
+  for (let i = 0; i < lanes.length; i += 4) {
+    const ax = lanes[i];
+    const ay = lanes[i + 1];
+    const dx = lanes[i + 2] - ax;
+    const dy = lanes[i + 3] - ay;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 ? ((x - ax) * dx + (y - ay) * dy) / l2 : 0;
+    if (t <= 0 || t >= 1) continue;
+    if (sq(ax + dx * t - x) + sq(ay + dy * t - y) <= STRIP * STRIP)
+      return [x, y];
   }
-  heapKeys.length = 0;
-  heapVals.length = 0;
-  return found;
+  const n = nearestPoly(m, x, y, r);
+  return n ? [n.x, n.y] : null;
 }

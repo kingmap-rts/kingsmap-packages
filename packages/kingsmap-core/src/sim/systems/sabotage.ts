@@ -182,7 +182,7 @@ export const taskKind = (u: Unit): UnitTaskKind =>
  * Wagons only go there.
  */
 export function orderSabotage(units: Unit[], l: Link, x: number, y: number) {
-  orderMove(units, x, y, 'move');
+  orderMove(units, x + 0.5, y + 0.5, 'move');
   for (const u of units)
     if (u.type !== 'wagon') u.task = { kind: taskKind(u), road: l.key };
 }

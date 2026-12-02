@@ -32,13 +32,17 @@ export const newField = (): Field => new Int32Array(N * (FIELD_H + 1));
 /** integer division rounded half up (both exact in doubles for these sizes) */
 const div = (s: number, n: number) => Math.floor((2 * s + n) / (2 * n));
 
-/** running-sum box blur along one row or column of n + 1 nodes, radius r nodes */
+/**
+ * running-sum box blur along one row or column of n + 1 nodes (the first at `start`, each next
+ * `stride` on), radius r nodes
+ */
 function blur1d(
   src: Field,
   dst: Field,
   n: number,
   r: number,
-  at: (i: number) => number,
+  start: number,
+  stride: number,
 ) {
   let s = 0;
   let cnt = 0;
@@ -46,14 +50,14 @@ function blur1d(
     const add = i + r;
     const rem = i - r - 1;
     if (add >= 0 && add <= n) {
-      s += src[at(add)];
+      s += src[start + add * stride];
       cnt++;
     }
     if (rem >= 0 && rem <= n) {
-      s -= src[at(rem)];
+      s -= src[start + rem * stride];
       cnt--;
     }
-    if (i >= 0 && i <= n) dst[at(i)] = div(s, cnt);
+    if (i >= 0 && i <= n) dst[start + i * stride] = div(s, cnt);
   }
 }
 
@@ -62,9 +66,8 @@ export function softenField(f: Field, rad: number): Field {
   const r = Math.ceil(rad * FIELD_SUB);
   const tmp = newField();
   const out = newField();
-  for (let Y = 0; Y <= FIELD_H; Y++) blur1d(f, tmp, FIELD_W, r, i => Y * N + i);
-  for (let X = 0; X <= FIELD_W; X++)
-    blur1d(tmp, out, FIELD_H, r, i => i * N + X);
+  for (let Y = 0; Y <= FIELD_H; Y++) blur1d(f, tmp, FIELD_W, r, Y * N, 1);
+  for (let X = 0; X <= FIELD_W; X++) blur1d(tmp, out, FIELD_H, r, X, N);
   return out;
 }
 
@@ -77,15 +80,17 @@ export function tileField(
   fn: (x: number, y: number) => number,
   rad: number,
 ): Field {
+  const tile = new Int32Array(MAP_W * MAP_H);
+  for (let y = 0; y < MAP_H; y++)
+    for (let x = 0; x < MAP_W; x++)
+      tile[y * MAP_W + x] = Math.round(fn(x, y) * FIELD_ONE);
   const base = newField();
-  for (let Y = 0; Y <= FIELD_H; Y++)
+  for (let Y = 0; Y <= FIELD_H; Y++) {
+    const row = Math.min(MAP_H - 1, Math.floor(Y / FIELD_SUB)) * MAP_W;
     for (let X = 0; X <= FIELD_W; X++)
-      base[Y * N + X] = Math.round(
-        fn(
-          Math.min(MAP_W - 1, Math.floor(X / FIELD_SUB)),
-          Math.min(MAP_H - 1, Math.floor(Y / FIELD_SUB)),
-        ) * FIELD_ONE,
-      );
+      base[Y * N + X] =
+        tile[row + Math.min(MAP_W - 1, Math.floor(X / FIELD_SUB))];
+  }
   return softenField(base, rad);
 }
 
@@ -128,26 +133,27 @@ export function keepLand(
           f[(y * FIELD_SUB + half) * N + x * FIELD_SUB + half] >= FIELD_HALF)
       )
         isThin[y * MAP_W + x] = 1;
-  for (let Y = 0; Y <= FIELD_H; Y++)
-    for (let X = 0; X <= FIELD_W; X++) {
-      // the tiles this node touches: one inside a tile, two on an edge, four at a corner
-      const onX = X % FIELD_SUB === 0;
-      const onY = Y % FIELD_SUB === 0;
-      const x0 = Math.min(MAP_W - 1, Math.floor(X / FIELD_SUB));
-      const y0 = Math.min(MAP_H - 1, Math.floor(Y / FIELD_SUB));
-      let all = true;
-      let any = false;
-      for (let a = onX ? x0 - 1 : x0; a <= x0; a++)
-        for (let b = onY ? y0 - 1 : y0; b <= y0; b++) {
-          if (a < 0 || b < 0 || a >= MAP_W || b >= MAP_H) continue;
-          const t = b * MAP_W + a;
-          if (!isLand[t]) all = false;
-          if (isThin[t]) any = true;
+  // only the nodes of thin tiles change: each such node, from the tiles it touches
+  for (let ty = 0; ty < MAP_H; ty++)
+    for (let tx = 0; tx < MAP_W; tx++) {
+      if (!isThin[ty * MAP_W + tx]) continue;
+      for (let Y = ty * FIELD_SUB; Y <= (ty + 1) * FIELD_SUB; Y++)
+        for (let X = tx * FIELD_SUB; X <= (tx + 1) * FIELD_SUB; X++) {
+          // the tiles this node touches: one inside a tile, two on an edge, four at a corner
+          const onX = X % FIELD_SUB === 0;
+          const onY = Y % FIELD_SUB === 0;
+          const x0 = Math.min(MAP_W - 1, Math.floor(X / FIELD_SUB));
+          const y0 = Math.min(MAP_H - 1, Math.floor(Y / FIELD_SUB));
+          let all = true;
+          for (let a = onX ? x0 - 1 : x0; a <= x0; a++)
+            for (let b = onY ? y0 - 1 : y0; b <= y0; b++) {
+              if (a < 0 || b < 0 || a >= MAP_W || b >= MAP_H) continue;
+              if (!isLand[b * MAP_W + a]) all = false;
+            }
+          const cap = all ? TOP : onX !== onY ? EDGE : FIELD_ONE;
+          const k = Y * N + X;
+          if (f[k] > cap) f[k] = cap;
         }
-      if (!any) continue;
-      const cap = all ? TOP : onX !== onY ? EDGE : FIELD_ONE;
-      const k = Y * N + X;
-      if (f[k] > cap) f[k] = cap;
     }
   return f;
 }

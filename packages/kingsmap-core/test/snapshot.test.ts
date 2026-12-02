@@ -124,7 +124,13 @@ function driver(sc: Scenario) {
     for (let n = from; n < to; n++) {
       const c = crystal.get(n);
       if (c) for (const s of humans) game.world.players[s].res.crystal += c;
-      for (const [seat, it] of intents.get(n) ?? []) game.apply(seat, it);
+      // (moves were recorded to tiles; since KAN-169 a move goes to a point: the tile's middle, as
+      // in the golden driver)
+      for (const [seat, it] of intents.get(n) ?? [])
+        game.apply(
+          seat,
+          it.t === 'move' ? { ...it, x: it.x + 0.5, y: it.y + 0.5 } : it,
+        );
       game.step();
       if ((n + 1) % fixture.every === 0) {
         const h = game.hash();

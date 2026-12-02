@@ -304,7 +304,7 @@ export function botTick(p: Player) {
         u.jobUntil = G.t + 7;
       }
     if (def.length) {
-      orderMove(def, threat.x | 0, threat.y | 0);
+      orderMove(def, threat.x, threat.y);
       for (const u of def) {
         u.job = 'def';
         u.jobUntil = G.t + 7;
@@ -318,7 +318,7 @@ export function botTick(p: Player) {
     if (wagonLoad(w) < 15) {
       const h = nearestLinkedDepot(p.id, w.x, w.y);
       if (h) {
-        orderMove([w], h.x, h.y, 'move');
+        orderMove([w], h.x + 0.5, h.y + 0.5, 'move');
         w.job = 'reload';
         w.jobUntil = G.t + 40;
       }
@@ -337,7 +337,7 @@ export function botTick(p: Player) {
       }
     }
     if (best && bd > 1.5) {
-      orderMove([u], best.x, best.y + 1, 'move');
+      orderMove([u], best.x + 0.5, best.y + 1.5, 'move');
       u.job = 'return';
       u.jobUntil = G.t + 20;
     }
@@ -363,7 +363,7 @@ export function botTick(p: Player) {
       }
     }
     if (tb) {
-      orderMove(idleInf, tb.x, tb.y);
+      orderMove(idleInf, tb.x + 0.5, tb.y + 0.5);
       for (const u of idleInf) {
         u.job = 'wave';
         u.jobUntil = G.t + 40;
@@ -376,7 +376,7 @@ export function botTick(p: Player) {
         .filter(u => u.type === 'wagon' && wagonLoad(u) >= 15)
         .slice(0, 1);
       if (wag.length) {
-        orderMove(wag, tb.x, tb.y, 'move');
+        orderMove(wag, tb.x + 0.5, tb.y + 0.5, 'move');
         for (const u of wag) {
           u.job = 'wave';
           u.jobUntil = G.t + 40;
@@ -392,7 +392,7 @@ export function botTick(p: Player) {
       if (lootCarried(u) > 0) {
         const h = nearestLinkedDepot(p.id, u.x, u.y);
         if (h) {
-          orderMove([u], h.x, h.y, 'move');
+          orderMove([u], h.x + 0.5, h.y + 0.5, 'move');
           u.job = 'return';
           u.jobUntil = G.t + 60;
         }
@@ -446,7 +446,7 @@ export function botTick(p: Player) {
           }
         }
         if (bt) {
-          orderMove([u], bt.x, bt.y, 'move');
+          orderMove([u], bt.x + 0.5, bt.y + 0.5, 'move');
           u.job = 'plunder';
           u.jobUntil = G.t + 30;
           continue;

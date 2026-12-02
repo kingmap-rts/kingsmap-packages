@@ -21,6 +21,7 @@ export function newMatch(seed: number): Match {
     roads: new Uint8Array(TILES),
     roadSum: new Int32Array((MAP_W + 1) * (MAP_H + 1)),
     roadDist: new Float32Array(TILES).fill(1e9),
+    roadKeys: [],
     mapRev: 0,
   };
 }

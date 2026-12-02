@@ -157,7 +157,7 @@ export function banditLoot(u: Unit, dt: number) {
       if (lootCarried(u) >= bagCap - 0.01) {
         const h = nearestLinkedDepot(u.owner, u.x, u.y);
         if (h && !u.ftgt) {
-          orderMove([u], h.x, h.y, 'move');
+          orderMove([u], h.x + 0.5, h.y + 0.5, 'move');
           u.job = 'return';
           u.jobUntil = G.t + 60;
           notify(u.owner, msg('notice.banditReturning'));

@@ -38,6 +38,9 @@ export interface Match {
   roadSum: Int32Array;
   /** every tile's distance to the nearest road tile, tiles (octile, past any obstacle; 1e9 with no road) */
   roadDist: Float32Array;
+  /** the keys of the standing roads as last taken in (roadways.ts: a change rebuilds the roads'
+   * layer of the way-finding) */
+  roadKeys: string[];
   /** counts the changes to `bridges` and `roads` (where troops walk and how fast): what was worked
    * out from them before a change is stale after it (the marches' look-ahead, KAN-136) */
   mapRev: number;

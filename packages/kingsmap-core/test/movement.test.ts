@@ -18,7 +18,17 @@ const keepAlive = (us: Unit[]) => {
 const mine = (game: Game) =>
   game.world.units.filter(u => !u.dead && u.owner === 0 && u.type === 'inf');
 const near = (u: Unit, x: number, y: number) =>
-  Math.hypot(u.x - x - 0.5, u.y - y - 0.5) < 0.6;
+  Math.hypot(u.x - x, u.y - y) < 0.6;
+/** how long the rest of a unit's way is, tiles (a path is points pulled taut, KAN-169) */
+const pathLen = (u: Unit) => {
+  let l = 0;
+  let [x, y] = [u.x, u.y];
+  for (const [px, py] of u.path ?? []) {
+    l += Math.hypot(px - x, py - y);
+    [x, y] = [px, py];
+  }
+  return l;
+};
 
 /** n walkable tiles in a row with walkable rows above and below */
 function openRow(n: number): [number, number] {
@@ -27,9 +37,9 @@ function openRow(n: number): [number, number] {
       let ok = true;
       for (let k = 0; k < n && ok; k++)
         ok =
-          walkable(x + k, y - 1) &&
-          walkable(x + k, y) &&
-          walkable(x + k, y + 1);
+          walkable(x + k + 0.5, y - 0.5) &&
+          walkable(x + k + 0.5, y + 0.5) &&
+          walkable(x + k + 0.5, y + 1.5);
       if (ok) return [x, y];
     }
   throw new Error('no open row');
@@ -39,8 +49,8 @@ describe('movement', () => {
   it('a unit on a long walk moves every tick and reaches the goal', () => {
     const game = calm(21);
     const u = mine(game)[0];
-    game.apply(0, { t: 'move', ids: [u.id], x: 110, y: 10, mode: 'move' });
-    expect(u.path!.length).toBeGreaterThan(80);
+    game.apply(0, { t: 'move', ids: [u.id], x: 110.5, y: 10.5, mode: 'move' });
+    expect(pathLen(u)).toBeGreaterThan(80);
     let ticks = 0;
     while (u.path && u.path.length && ticks < 2000) {
       const x = u.x;
@@ -62,14 +72,26 @@ describe('movement', () => {
     a.x = x + 0.5;
     b.x = x + 9.5;
     a.y = b.y = y + 0.5;
-    game.apply(0, { t: 'move', ids: [a.id], x: x + 9, y, mode: 'move' });
-    game.apply(0, { t: 'move', ids: [b.id], x, y, mode: 'move' });
+    game.apply(0, {
+      t: 'move',
+      ids: [a.id],
+      x: x + 9.5,
+      y: y + 0.5,
+      mode: 'move',
+    });
+    game.apply(0, {
+      t: 'move',
+      ids: [b.id],
+      x: x + 0.5,
+      y: y + 0.5,
+      mode: 'move',
+    });
     for (let i = 0; i < 200; i++) {
       keepAlive([a, b]);
       game.step();
     }
-    expect(near(a, x + 9, y)).toBe(true);
-    expect(near(b, x, y)).toBe(true);
+    expect(near(a, x + 9.5, y + 0.5)).toBe(true);
+    expect(near(b, x + 0.5, y + 0.5)).toBe(true);
   });
 
   it('a group sent far away arrives whole, nobody stalls on a shared waypoint', () => {
@@ -112,8 +134,8 @@ describe('movement', () => {
   it('a goal cut off by mountains or water still sends the unit to its nearest edge', () => {
     const game = calm(6);
     const u = mine(game)[0];
-    game.apply(0, { t: 'move', ids: [u.id], x: 14, y: 25, mode: 'move' });
-    expect(u.path?.length).toBeGreaterThan(5);
+    game.apply(0, { t: 'move', ids: [u.id], x: 14.5, y: 25.5, mode: 'move' });
+    expect(pathLen(u)).toBeGreaterThan(5);
     for (let i = 0; i < 600 && u.path && u.path.length; i++) {
       keepAlive([u]);
       game.step();

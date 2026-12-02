@@ -10,6 +10,7 @@ import { Terrain } from '../src/sim/config/map';
 import { addBuilding, addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { G, terrainMap } from '../src/sim/state';
+import { clearAt } from '../src/sim/world/terrain';
 
 const { MAP_W } = rules;
 
@@ -154,23 +155,36 @@ describe('soldiers keep off the water by the shore (KAN-168)', () => {
         ).toBe(false);
   });
 
-  it('a squad sent onto a tile by the shore stands a tile inland, a lone soldier where he was sent', () => {
+  it('a squad sent beside the shore stands clear of it, a lone soldier where he was sent', () => {
+    // the lake's shore runs down x = 50 (KAN-169: the smooth coast, a point half a tile off it)
     const game = plain((x, y) => x >= 50 && x <= 60 && y >= 30 && y <= 50);
     const squad = unit(0, 'inf', 44, 36, 3);
     const lone = unit(0, 'inf', 44, 44, 1);
-    game.apply(0, { t: 'move', ids: [squad.id], x: 49, y: 36, mode: 'move' });
-    game.apply(0, { t: 'move', ids: [lone.id], x: 49, y: 44, mode: 'move' });
+    game.apply(0, {
+      t: 'move',
+      ids: [squad.id],
+      x: 49.5,
+      y: 36.5,
+      mode: 'move',
+    });
+    game.apply(0, {
+      t: 'move',
+      ids: [lone.id],
+      x: 49.5,
+      y: 44.5,
+      mode: 'move',
+    });
     watch(
       game,
       [squad, lone],
       20,
       () => !squad.path?.length && !lone.path?.length,
     );
-    // the squad: a tile with land all round it, next to the one it was sent to
-    expect(squad.x | 0).toBe(48);
-    expect(Math.abs((squad.y | 0) - 36)).toBeLessThanOrEqual(1);
-    // the lone soldier stands on the very tile (he is no wider than a tile's middle)
-    expect(lone.x | 0).toBe(49);
+    // the squad: moved back from the water so its ranks and ring keep off it, beside its point
+    expect(clearAt(squad.x, squad.y)).toBeGreaterThan(0.8);
+    expect(Math.hypot(squad.x - 49.5, squad.y - 36.5)).toBeLessThan(1.5);
+    // the lone soldier stands on the very point (he is narrower than the room there)
+    expect(Math.hypot(lone.x - 49.5, lone.y - 44.5)).toBeLessThan(0.1);
   });
 
   it('a fight on the sand by a lake keeps every soldier on the land', () => {
