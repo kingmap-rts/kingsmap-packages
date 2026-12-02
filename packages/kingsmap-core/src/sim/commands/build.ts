@@ -1,4 +1,5 @@
 /** Building posts, specialising them and hiring troops. */
+import { ownerAt } from '../world/territory';
 import type {
   Building,
   BuildingType,
@@ -66,10 +67,9 @@ export function buildCheck(
   if (G.bAt[k] !== -1) return msg('error.tileTaken');
   if (siteAt[k] >= 0)
     return msg('error.siteHere', { site: sites[siteAt[k]].type });
-  if (G.own[k] !== -1 && G.own[k] !== p.id)
-    return hostile(p.id, G.own[k])
-      ? msg('error.enemyLand')
-      : msg('error.allyLand');
+  const own = ownerAt(G, x + 0.5, y + 0.5);
+  if (own !== -1 && own !== p.id)
+    return hostile(p.id, own) ? msg('error.enemyLand') : msg('error.allyLand');
   let ok = false;
   let tooClose = false;
   for (const b of G.buildings) {

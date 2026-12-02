@@ -184,3 +184,6 @@ export {
   type Line,
   type Area,
 } from './sim/util/contour';
+
+// ---- realm territory as circles (KAN-169): World.claims ----
+export { CLAIM, claimAt, claimDepth, ownerAt } from './sim/world/territory';

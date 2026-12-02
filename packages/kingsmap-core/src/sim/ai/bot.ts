@@ -1,4 +1,5 @@
 /** Bot brain: specialise, expand, hire, defend and raid. */
+import { ownerAt } from '../world/territory';
 import type {
   Building,
   Link,
@@ -176,7 +177,7 @@ export function botTick(p: Player) {
           if (!inBounds(X, Y) || dx * dx + dy * dy > POST_RADIUS * POST_RADIUS)
             continue;
           const k = tileIndex(X, Y);
-          if (G.own[k] === -1) {
+          if (ownerAt(G, X + 0.5, Y + 0.5) === -1) {
             sc += 0.08;
             if (depositMap[k] === ORE) sc += 1.5;
             else if (depositMap[k]) sc += 1.1;
@@ -270,8 +271,7 @@ export function botTick(p: Player) {
   let td = 1e9;
   for (const e of G.units) {
     if (e.dead || !hostile(p.id, e.owner)) continue;
-    const k = tileIndex(e.x | 0, e.y | 0);
-    if (G.own[k] !== p.id) continue;
+    if (ownerAt(G, e.x, e.y) !== p.id) continue;
     const d = dist(e.x, e.y, p.hq.x, p.hq.y);
     if (d < td) {
       td = d;

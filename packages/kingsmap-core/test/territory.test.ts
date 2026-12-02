@@ -10,11 +10,14 @@ describe('territory', () => {
     const game = createGame({ seed: 5, headless: true, humans: { 0: 'me' } });
     const G = game.world;
     const h1 = G.players[1].hq;
+    // the land sampled at every tile's middle (KAN-169: the land itself is circles)
     const ownBy = (o: number) => {
       const s = new Set<number>();
-      G.own.forEach((v, k) => {
-        if (v === o) s.add(k);
-      });
+      for (let k = 0; k < rules.TILES; k++)
+        if (
+          rules.ownerAt(G, (k % MAP_W) + 0.5, Math.floor(k / MAP_W) + 0.5) === o
+        )
+          s.add(k);
       return s;
     };
     const before = ownBy(1);
@@ -46,10 +49,42 @@ describe('territory', () => {
     a.linked = true;
     computeTerritory();
     const mid = h.x + 16;
-    const o1 = G.own[h.y * MAP_W + mid];
+    const o1 = rules.ownerAt(G, mid + 0.5, h.y + 0.5);
     const b = addBuilding('depot', 4, h.x + 14, h.y);
     b.linked = true;
     computeTerritory();
-    expect(G.own[h.y * MAP_W + mid]).toBe(o1);
+    expect(rules.ownerAt(G, mid + 0.5, h.y + 0.5)).toBe(o1);
+  });
+
+  it("a realm's border is its circles: a post's land is a true disc round its centre", () => {
+    const game = createGame({ seed: 8, headless: true, humans: { 0: 'me' } });
+    const G = game.world;
+    const h = G.players[0].hq;
+    computeTerritory();
+    // the castle's claim: radius sqrt(8² + 0.5) round the middle of its tile
+    const r = Math.sqrt(64 + 0.5);
+    const cx = h.x + 0.5;
+    const cy = h.y + 0.5;
+    for (let a = 0; a < 64; a++) {
+      const ux = Math.cos((a / 64) * Math.PI * 2);
+      const uy = Math.sin((a / 64) * Math.PI * 2);
+      const inside = rules.ownerAt(
+        G,
+        cx + ux * (r - 0.02),
+        cy + uy * (r - 0.02),
+      );
+      const outside = rules.ownerAt(
+        G,
+        cx + ux * (r + 0.02),
+        cy + uy * (r + 0.02),
+      );
+      // (another realm's older land may cut it; nobody else's land lies round a castle at the start)
+      expect(inside).toBe(0);
+      expect(outside).not.toBe(0);
+      // and the depth the map draws the border by crosses zero right there
+      expect(
+        Math.abs(rules.claimDepth(G.claims, 0, cx + ux * r, cy + uy * r)),
+      ).toBeLessThan(1e-9);
+    }
   });
 });

@@ -5,7 +5,10 @@ import type { Building } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
 import { addBuilding } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
-import { roadRoute, roadTiles } from '../src/sim/systems/roads';
+import { roadRoute } from '../src/sim/systems/roads';
+import { sampleField } from '../src/sim/world/field';
+import { mountainOf } from '../src/sim/world/navmesh';
+import { terrainChanged } from '../src/sim/world/terrain';
 import { terrainMap } from '../src/sim/state';
 
 const { MAP_W } = rules;
@@ -51,12 +54,23 @@ describe('roads through foreign land', () => {
     expect(w.linked).toBe(true);
     expect(a1.linked).toBe(true);
     // the road a1–a2 really runs over seat 1's land
-    const tiles = roadTiles(terrainMap, a1.x, a1.y, a2.x, a2.y);
-    expect([...tiles].some(k => G.own[k] === 1)).toBe(true);
+    const route = roadRoute(
+      terrainMap,
+      [a1.x + 0.5, a1.y + 0.5],
+      [a2.x + 0.5, a2.y + 0.5],
+    );
+    let over = false;
+    for (let i = 1; i < route.length; i++)
+      for (let k = 0; k <= 20; k++) {
+        const x = route[i - 1][0] + ((route[i][0] - route[i - 1][0]) * k) / 20;
+        const y = route[i - 1][1] + ((route[i][1] - route[i - 1][1]) * k) / 20;
+        over ||= rules.ownerAt(G, x, y) === 1;
+      }
+    expect(over).toBe(true);
     expect(linkOf(game, a1, a2)?.blocked).toBe(true);
     expect(a2.linked).toBe(false);
     expect(Object.values(a2.yld).every(v => v === 0)).toBe(true);
-    expect(G.own[a2.y * MAP_W + a2.x]).not.toBe(0);
+    expect(rules.ownerAt(G, a2.x + 0.5, a2.y + 0.5)).not.toBe(0);
   });
 
   it('when the wedge is gone the posts are linked again', () => {
@@ -136,7 +150,7 @@ describe('roads through foreign land', () => {
       JSON.stringify({
         linked: [a1, a2, b1, b2].map(b => b.linked),
         links: G.links.map(l => [l.key, l.blocked]),
-        own: Array.from(G.own),
+        claims: G.claims,
       });
     recomputeNetwork();
     const first = snap();
@@ -156,15 +170,19 @@ describe('roads through foreign land', () => {
     // a ridge across the straight line
     for (let y = 36; y <= 44; y++)
       terrainMap[y * MAP_W + 24] = Terrain.Mountain;
+    terrainChanged();
     const route = roadRoute(terrainMap, [20.5, 40.5], [28.5, 40.5]);
     expect(route.length).toBeGreaterThan(2);
-    const tiles = roadTiles(terrainMap, 20, 40, 28, 40);
-    // never over the ridge, and it goes round one of its ends
-    for (const k of tiles) expect(terrainMap[k]).not.toBe(Terrain.Mountain);
-    expect(
-      [...tiles].some(
-        k => Math.floor(k / MAP_W) < 36 || Math.floor(k / MAP_W) > 44,
-      ),
-    ).toBe(true);
+    // never over the ridge (its smooth range), and it goes round one of its ends
+    const mountain = mountainOf(terrainMap);
+    let round = false;
+    for (let i = 1; i < route.length; i++)
+      for (let k = 0; k <= 20; k++) {
+        const x = route[i - 1][0] + ((route[i][0] - route[i - 1][0]) * k) / 20;
+        const y = route[i - 1][1] + ((route[i][1] - route[i - 1][1]) * k) / 20;
+        expect(sampleField(mountain, x, y)).toBeLessThan(0.5);
+        round ||= y < 36 || y > 45;
+      }
+    expect(round).toBe(true);
   });
 });

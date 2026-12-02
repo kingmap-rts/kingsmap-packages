@@ -202,7 +202,8 @@ describe('buildings are attacked only by order; linked posts are captured (KAN-4
     game.apply(0, { t: 'move', ids, x: post.x, y: post.y, mode: 'amove' });
     run(game, mine, 25);
     expect(
-      mine.every(u => Math.hypot(u.x - post.x - 0.5, u.y - post.y - 0.5) < 3),
+      // (one running at a caravan on the post's road may stand a step off)
+      mine.every(u => Math.hypot(u.x - post.x - 0.5, u.y - post.y - 0.5) < 3.5),
     ).toBe(true);
     expect(post.hp).toBe(post.maxhp);
     expect(post.owner).toBe(1);

@@ -17,6 +17,7 @@ import { stateHash } from './sim/hash';
 import { readLedger, reconcile, startLedger } from './sim/ledger';
 import { terrainChanged, walkable } from './sim/world/terrain';
 import { forestOf, navOf } from './sim/world/navmesh';
+import { claimGain } from './sim/systems/network';
 import { activate, matchState } from './sim/state';
 import { allied, allyIds, hostile, pactOf } from './sim/systems/diplomacy';
 import { roadPreview } from './sim/systems/network';
@@ -129,6 +130,16 @@ export class Game {
     this.use();
     navOf(this.match.terrain);
     forestOf(this.match.terrain);
+  }
+
+  /**
+   * What a new post of `seat` with its centre at (x, y) would bring: the free land its disc would
+   * claim (tiles of area) and its radius, the yields of that land a minute, the free production
+   * sites in it (KAN-162, KAN-169). Read only.
+   */
+  postGain(seat: number, x: number, y: number) {
+    this.use();
+    return claimGain(seat, x, y);
   }
 
   /**

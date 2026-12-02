@@ -11,8 +11,13 @@ import {
   YIELD_ORE,
   YIELD_PLAIN,
 } from '../config/economy';
-import { Deposit, MAP_H, MAP_W, SEATS, TILES, Terrain } from '../config/map';
-import { HQ_RADIUS, ROAD_BETA, ROAD_DETOUR } from '../config/network';
+import { Deposit, MAP_W, SEATS } from '../config/map';
+import {
+  HQ_RADIUS,
+  POST_RADIUS,
+  ROAD_BETA,
+  ROAD_DETOUR,
+} from '../config/network';
 import { WAGON_R } from '../config/units';
 import { claimRadius, hasPerk, roadLength, siteWorkers } from '../modifiers';
 import { G, matchState, depositMap, sites, terrainMap } from '../state';
@@ -20,17 +25,18 @@ import { updateBridges } from './bridges';
 import { updateRoads } from './roadways';
 import { captureTick } from './capture';
 import { hostile, supplyDeps } from './diplomacy';
-import { roadRoute, roadTiles } from './roads';
+import { roadRoute } from './roads';
 import { routeLength } from './roadTravel';
 import { builderTick, sabotageTick } from './sabotage';
-import { dist, segmentDist, sq, tileIndex } from '../util/geometry';
+import { dist, segmentDist, sq } from '../util/geometry';
+import { FIELD_H, FIELD_SUB, FIELD_W, inField } from '../world/field';
+import { forestOf, mountainOf, waterOf } from '../world/navmesh';
+import { CLAIM, claimAt } from '../world/territory';
 import { isDepot, linkKey } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
 
 // enum codes read once: `Terrain.X` / `Deposit.X` go through CommonJS re-export getters, which cost
 // about a third of tick time when read per tile (KAN-88)
-const FOREST = Terrain.Forest;
-const PLAIN = Terrain.Plain;
 const ORE = Deposit.Ore;
 const CRYSTAL = Deposit.Crystal;
 const GRAIN = Deposit.Grain;
@@ -74,73 +80,193 @@ export function linkBlocked(
 }
 
 /**
- * Who holds each tile, from the posts that are linked now (fills `own` and `tdep`). First come,
- * first served: buildings claim land oldest first, and a newer post never takes land that already
- * belongs to another kingdom, its land simply flows around the border. Between your own posts the
- * nearest wins. Pure: reads only the buildings.
+ * The land the posts that are linked now claim, as circles (territory.ts: World.claims): oldest
+ * first, each disc round its post's centre. First come, first served: a newer post never takes land
+ * that already belongs to another kingdom, its land simply flows around the border. Between your
+ * own posts the nearest wins. A disc's radius is sqrt(R² + 0.5) for a claim of R tiles: the area the
+ * tile claims had (every tile whose centre lay within that), so no realm's land grows or shrinks.
+ * Pure: reads only the buildings.
  */
-export function claimLand(own: Int8Array, tdep: Int32Array) {
-  own.fill(-1);
-  const best = new Float32Array(TILES).fill(1e9);
+export function makeClaims(): number[] {
+  const c: number[] = [];
   const claim = G.buildings
     .filter(b => !b.dead && isDepot(b) && b.linked)
     .sort((a, b) => a.id - b.id);
   for (const b of claim) {
     const R = b.type === 'hq' ? HQ_RADIUS : claimRadius(b);
-    for (let y = Math.max(0, b.y - R); y <= Math.min(MAP_H - 1, b.y + R); y++)
-      for (
-        let x = Math.max(0, b.x - R);
-        x <= Math.min(MAP_W - 1, b.x + R);
-        x++
-      ) {
-        const r2 = sq(x - b.x) + sq(y - b.y);
-        if (r2 > R * R + 0.5) continue;
-        const k = tileIndex(x, y);
-        const d2 = b.type === 'hq' ? r2 * 0.55 : r2;
-        if (own[k] >= 0 && own[k] !== b.owner) continue;
-        if (d2 < best[k]) {
-          best[k] = d2;
-          own[k] = b.owner;
-          tdep[k] = b.id;
+    c.push(
+      b.owner,
+      b.id,
+      b.x + 0.5,
+      b.y + 0.5,
+      Math.sqrt(R * R + 0.5),
+      b.type === 'hq' ? 1 : 0,
+    );
+  }
+  return c;
+}
+
+/** the lattice the land is measured on: FIELD_SUB cells a tile, each a share of a tile's yield */
+const SUBC = FIELD_SUB;
+const CELL = 1 / (SUBC * SUBC);
+
+/**
+ * What each lattice cell of a map is, by its middle: 0 no land (water or mountain), 1 plain, 2
+ * forest, plus 4 × its deposit (ore, grain, crystal). Kept per terrain array.
+ */
+const cellsOf = new WeakMap<object, Uint8Array>();
+function landCells(): Uint8Array {
+  let c = cellsOf.get(terrainMap);
+  if (c) return c;
+  const W = FIELD_W;
+  const H = FIELD_H;
+  c = new Uint8Array(W * H);
+  const water = waterOf(terrainMap);
+  const mountain = mountainOf(terrainMap);
+  const forest = forestOf(terrainMap);
+  for (let Y = 0; Y < H; Y++)
+    for (let X = 0; X < W; X++) {
+      const x = (X + 0.5) / SUBC;
+      const y = (Y + 0.5) / SUBC;
+      if (inField(water, x, y) || inField(mountain, x, y)) continue;
+      const kind = inField(forest, x, y) ? 2 : 1;
+      c[Y * W + X] =
+        kind + 4 * depositMap[Math.floor(y) * MAP_W + Math.floor(x)];
+    }
+  cellsOf.set(terrainMap, c);
+  return c;
+}
+
+/** the land measured: per post its yields, per realm its land and its people's work */
+interface Measured {
+  /** lattice cells held by each realm (all, land, the work its deposits and forests give) */
+  cells: number[];
+  land: number[];
+  labor: number[];
+}
+
+/**
+ * Walks the lattice cells inside the claims' discs once each: every cell held by a post adds its
+ * share of a tile's yield to that post (by what the cell is), and counts for the realm's land.
+ */
+function measureLand(c: readonly number[]): Measured {
+  const W = FIELD_W;
+  const H = FIELD_H;
+  const kinds = landCells();
+  const seen = new Uint8Array(W * H);
+  const cells = new Array(SEATS).fill(0);
+  const land = new Array(SEATS).fill(0);
+  const labor = new Array(SEATS).fill(0);
+  for (let i = 0; i < c.length; i += CLAIM) {
+    const r = c[i + 4];
+    const X0 = Math.max(0, Math.floor((c[i + 2] - r) * SUBC));
+    const X1 = Math.min(W - 1, Math.floor((c[i + 2] + r) * SUBC));
+    const Y0 = Math.max(0, Math.floor((c[i + 3] - r) * SUBC));
+    const Y1 = Math.min(H - 1, Math.floor((c[i + 3] + r) * SUBC));
+    for (let Y = Y0; Y <= Y1; Y++)
+      for (let X = X0; X <= X1; X++) {
+        const k = Y * W + X;
+        if (seen[k]) continue;
+        const x = (X + 0.5) / SUBC;
+        const y = (Y + 0.5) / SUBC;
+        const at = claimAt(c, x, y);
+        if (at.owner < 0) continue;
+        seen[k] = 1;
+        const o = at.owner;
+        cells[o]++;
+        const kind = kinds[k];
+        if (!kind) continue;
+        land[o]++;
+        const dep = kind >> 2;
+        if (dep) labor[o] += 0.6;
+        else if ((kind & 3) === 2) labor[o] += 0.15;
+        const b = G.byId.get(at.dep) as Building | undefined;
+        if (!b || b.dead) continue;
+        if (dep === ORE) b.yld.ore += YIELD_ORE * CELL;
+        else if (dep === CRYSTAL)
+          b.yld.crystal += YIELD_CRYSTAL * TUNE.crystal * CELL;
+        else if (dep === GRAIN) b.yld.food += YIELD_GRAIN * CELL;
+        else if ((kind & 3) === 2) b.yld.wood += YIELD_FOREST * CELL;
+        else {
+          b.yld.wood += YIELD_PLAIN * CELL;
+          b.yld.food += YIELD_PLAIN * CELL;
         }
       }
   }
-  for (const b of G.buildings) {
-    if (!b.dead && isDepot(b) && b.linked) {
-      own[tileIndex(b.x, b.y)] = b.owner;
-      tdep[tileIndex(b.x, b.y)] = b.id;
-    }
-  }
+  return {
+    cells: cells.map(v => v * CELL),
+    land: land.map(v => v * CELL),
+    labor: labor.map(v => v * CELL),
+  };
 }
 
+/**
+ * What a new post of `seat` with its centre at (x, y) would bring (KAN-162, the preview while
+ * placing one): the free land its disc would claim (land nobody holds now, tiles of area), what
+ * that land yields a minute, and the production sites on it nobody holds. An estimate: the people
+ * at work and the roads still decide what arrives.
+ */
+export function claimGain(seat: number, x: number, y: number) {
+  const p = G.players[seat];
+  const R = POST_RADIUS + (p && hasPerk(p, 'claim') ? 1 : 0);
+  const r = Math.sqrt(R * R + 0.5);
+  const out = { land: 0, wood: 0, ore: 0, food: 0, crystal: 0, sites: 0, r };
+  const kinds = landCells();
+  const W = FIELD_W;
+  const X0 = Math.max(0, Math.floor((x - r) * SUBC));
+  const X1 = Math.min(W - 1, Math.floor((x + r) * SUBC));
+  const Y0 = Math.max(0, Math.floor((y - r) * SUBC));
+  const Y1 = Math.min(FIELD_H - 1, Math.floor((y + r) * SUBC));
+  for (let Y = Y0; Y <= Y1; Y++)
+    for (let X = X0; X <= X1; X++) {
+      const cx = (X + 0.5) / SUBC;
+      const cy = (Y + 0.5) / SUBC;
+      if (sq(cx - x) + sq(cy - y) > r * r) continue;
+      if (claimAt(G.claims, cx, cy).owner >= 0) continue;
+      const kind = kinds[Y * W + X];
+      if (!kind) continue;
+      out.land += CELL;
+      const dep = kind >> 2;
+      if (dep === ORE) out.ore += YIELD_ORE * CELL;
+      else if (dep === CRYSTAL)
+        out.crystal += YIELD_CRYSTAL * TUNE.crystal * CELL;
+      else if (dep === GRAIN) out.food += YIELD_GRAIN * CELL;
+      else if ((kind & 3) === 2) out.wood += YIELD_FOREST * CELL;
+      else {
+        out.wood += YIELD_PLAIN * CELL;
+        out.food += YIELD_PLAIN * CELL;
+      }
+    }
+  for (const st of sites) {
+    if (st.owner >= 0) continue;
+    if (sq(st.x + 0.5 - x) + sq(st.y + 0.5 - y) > r * r) continue;
+    if (claimAt(G.claims, st.x + 0.5, st.y + 0.5).owner >= 0) continue;
+    const S = SITE_TYPES[st.type];
+    out[S.res as 'wood' | 'ore' | 'food' | 'crystal'] +=
+      S.y * (st.type === 'vein' ? TUNE.crystal : 1);
+    out.sites++;
+  }
+  for (const k of ['wood', 'ore', 'food', 'crystal'] as const) out[k] *= 60;
+  return out;
+}
+
+/** the land measured at the last recompute (computeTerritory) */
+let measured: Measured | null = null;
+
 export function computeTerritory() {
-  const own = G.own;
-  claimLand(own, G.tdep);
+  G.claims = makeClaims();
   for (const b of G.buildings) {
     if (!b.dead && isDepot(b)) for (const k of RESOURCES) b.yld[k] = 0;
   }
-  for (let k = 0; k < TILES; k++) {
-    if (own[k] < 0) continue;
-    const b = G.byId.get(G.tdep[k]) as Building | undefined;
-    if (!b || b.dead) continue;
-    if (depositMap[k] === ORE) b.yld.ore += YIELD_ORE;
-    else if (depositMap[k] === CRYSTAL)
-      b.yld.crystal += YIELD_CRYSTAL * TUNE.crystal;
-    else if (depositMap[k] === GRAIN) b.yld.food += YIELD_GRAIN;
-    else if (terrainMap[k] === FOREST) b.yld.wood += YIELD_FOREST;
-    else if (terrainMap[k] === PLAIN) {
-      b.yld.wood += YIELD_PLAIN;
-      b.yld.food += YIELD_PLAIN;
-    }
-  }
+  measured = measureLand(G.claims);
   // production sites: whoever's linked territory covers them
   for (const st of sites) {
-    const k = tileIndex(st.x, st.y);
-    const o = own[k];
+    const at = claimAt(G.claims, st.x + 0.5, st.y + 0.5);
+    const o = at.owner;
     const prev = st.owner;
     let b: Building | null | undefined = null;
     if (o >= 0) {
-      b = G.byId.get(G.tdep[k]) as Building | undefined;
+      b = G.byId.get(at.dep) as Building | undefined;
       if (!b || b.dead) b = null;
     }
     st.owner = b ? o : -1;
@@ -167,29 +293,49 @@ export function computeTerritory() {
       logEvent('site', st.owner, { s: st.type, v: prev });
   }
   G.terrV = (G.terrV || 0) + 1; // render hint, not part of the simulated state
-  return own;
+  return measured;
 }
 
-/** scratch territory of the first pass (see recomputeNetwork) */
-let land0: Int8Array | null = null;
-let land0Dep: Int32Array | null = null;
+/** the first hostile seat of `owner` whose claims hold a point of the route, or -1 */
+function routeCut(
+  route: readonly (readonly number[])[],
+  owner: number,
+  c: readonly number[],
+) {
+  for (let s = 1; s < route.length; s++) {
+    const [ax, ay] = route[s - 1];
+    const [bx, by] = route[s];
+    const n = Math.max(
+      1,
+      Math.ceil(Math.sqrt(sq(bx - ax) + sq(by - ay)) / 0.25),
+    );
+    for (let i = 0; i <= n; i++) {
+      const o = claimAt(
+        c,
+        ax + ((bx - ax) * i) / n,
+        ay + ((by - ay) * i) / n,
+      ).owner;
+      if (o >= 0 && hostile(owner, o)) return o;
+    }
+  }
+  return -1;
+}
 
 /**
- * The first hostile seat whose land the road a–b runs through for `owner` (by `own`), or -1.
- * Allied land never cuts. The road is the one the map draws (roads.ts), tile by tile.
+ * The first hostile seat whose land the road a–b runs through for `owner` (by the claims `c`), or
+ * -1. Allied land never cuts. The road is the one the map draws (roads.ts), every quarter tile.
  */
 export function roadLandCut(
   a: Building,
   b: Building,
   owner: number,
-  own: Int8Array = G.own,
+  c: readonly number[] = G.claims,
 ): number {
-  const tiles = roadTiles(terrainMap, a.x, a.y, b.x, b.y);
-  for (let i = 0; i < tiles.length; i++) {
-    const o = own[tiles[i]];
-    if (o >= 0 && hostile(owner, o)) return o;
-  }
-  return -1;
+  return routeCut(
+    roadRoute(terrainMap, [a.x + 0.5, a.y + 0.5], [b.x + 0.5, b.y + 0.5]),
+    owner,
+    c,
+  );
 }
 
 /** links each realm's posts from its castle along the open roads (sets linked and hop) */
@@ -346,18 +492,12 @@ export function roadPreview(p: Player, x: number, y: number): RoadPreview {
       continue;
     }
     const b = ds[i];
-    const tiles = roadTiles(terrainMap, x, y, b.x, b.y);
-    let cut = -1;
-    for (let t = 0; t < tiles.length && cut < 0; t++) {
-      const o = G.own[tiles[t]];
-      if (o >= 0 && hostile(p.id, o)) cut = o;
-    }
-    add.push({
-      a: -1,
-      b: b.id,
-      route: roadRoute(terrainMap, [x + 0.5, y + 0.5], [b.x + 0.5, b.y + 0.5]),
-      cut,
-    });
+    const route = roadRoute(
+      terrainMap,
+      [x + 0.5, y + 0.5],
+      [b.x + 0.5, b.y + 0.5],
+    );
+    add.push({ a: -1, b: b.id, route, cut: routeCut(route, p.id, G.claims) });
   }
   const drop = before
     .filter(([i, j]) => !kept.has(i * n + j))
@@ -412,11 +552,7 @@ export function recomputeNetwork() {
   // second pass: a road through a hostile kingdom's land is cut too. The land is the one these
   // links would give (the first pass), never last turn's: the result depends on this moment only,
   // so it cannot flicker (cut → land shrinks → open → land grows → cut) from one turn to the next.
-  if (!land0 || !land0Dep) {
-    land0 = new Int8Array(TILES);
-    land0Dep = new Int32Array(TILES);
-  }
-  claimLand(land0, land0Dep);
+  const claims0 = makeClaims();
   const linked0 = new Set<number>();
   for (const ds of deps) for (const b of ds) if (b.linked) linked0.add(b.id);
   const landBy = new Array(SEATS).fill(-1);
@@ -424,7 +560,7 @@ export function recomputeNetwork() {
   for (let i = 0; i < G.links.length; i++) {
     const l = G.links[i];
     if (l.blocked || guarded[i]) continue;
-    const by = roadLandCut(l.a, l.b, l.owner, land0);
+    const by = roadLandCut(l.a, l.b, l.owner, claims0);
     if (by < 0) continue;
     l.blocked = true;
     anyCut = true;
@@ -451,29 +587,15 @@ export function recomputeNetwork() {
         );
     }
   }
-  const own = computeTerritory();
+  const m = computeTerritory();
   // population stats
-  const tl = new Array(SEATS).fill(0);
-  const lb = new Array(SEATS).fill(0);
-  for (let k = 0; k < TILES; k++) {
-    const o = own[k];
-    if (o < 0) continue;
-    tl[o]++;
-    if (depositMap[k]) lb[o] += 0.6;
-    else if (terrainMap[k] === FOREST) lb[o] += 0.15;
-  }
+  const lb = m.labor.slice();
   for (const st of sites)
     if (st.owner >= 0) lb[st.owner] += siteWorkers(G.players[st.owner]);
-  const ld = new Array(SEATS).fill(0);
-  for (let k = 0; k < TILES; k++) {
-    const o = own[k];
-    if (o >= 0 && (terrainMap[k] === PLAIN || terrainMap[k] === FOREST))
-      ld[o]++;
-  }
   for (const p of G.players) {
-    p.tiles = tl[p.id];
-    p.land = ld[p.id] / matchState.landTiles;
-    p.cap = 10 + 0.13 * tl[p.id];
+    p.tiles = m.cells[p.id];
+    p.land = m.land[p.id] / matchState.landTiles;
+    p.cap = 10 + 0.13 * m.cells[p.id];
     p.labor = Math.max(4, lb[p.id]);
   }
   // supply

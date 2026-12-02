@@ -449,10 +449,13 @@ export interface World {
   links: Link[];
   byId: Map<number, Entity>;
   nextId: number;
-  /** owner of every tile (-1 = nobody) */
-  own: Int8Array;
-  /** id of the post that claims every tile */
-  tdep: Int32Array;
+  /**
+   * the land the linked posts claim, as circles (KAN-169), taken at the last network recompute:
+   * owner, post id, centre x, centre y, radius (tiles), castle (1) or post (0) for each, oldest
+   * first. A point belongs to the realm of the oldest disc holding it (kingsmap-core:
+   * rules.ownerAt / rules.claimDepth)
+   */
+  claims: number[];
   /** building id on every tile (-1 = none) */
   bAt: Int32Array;
   /** road key -> time the road is free for the next caravan */

@@ -18,6 +18,7 @@ import {
 import { roadRoute, type RoadPt } from '../src/sim/systems/roads';
 import { segmentDist } from '../src/sim/util/geometry';
 import { terrainMap } from '../src/sim/state';
+import { terrainChanged } from '../src/sim/world/terrain';
 
 const { MAP_W } = rules;
 
@@ -31,6 +32,7 @@ function wall(): { game: Game; h0: Building; post: Building } {
   for (let k = 0; k < terrainMap.length; k++) terrainMap[k] = Terrain.Plain;
   for (let y = 34; y <= 46; y++)
     for (let x = 23; x <= 24; x++) terrainMap[y * MAP_W + x] = Terrain.Mountain;
+  terrainChanged();
   const h0 = G.players[0].hq;
   h0.x = 20;
   h0.y = 40;
