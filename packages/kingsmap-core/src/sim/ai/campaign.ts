@@ -3,7 +3,7 @@ import type { Building, Player, Point, Unit } from '../world/types';
 import { FOREVER } from '../config/ai';
 import { G } from '../state';
 import { hostile } from '../systems/diplomacy';
-import { orderMove } from '../systems/movement';
+import { marchedTo, orderMove } from '../systems/movement';
 import { soldierCount } from '../systems/squads';
 import { dist } from '../util/geometry';
 import { rand } from '../util/rng';
@@ -217,7 +217,8 @@ export function campaign(
         !u.tgt &&
         (!u.path || !u.path.length) &&
         dist(u.x, u.y, tb!.x, tb!.y) > 3 &&
-        !standsAt(u, tb!.x, tb!.y, group.length),
+        !standsAt(u, tb!.x, tb!.y, group.length) &&
+        !marchedTo(u, tb!.x, tb!.y),
     );
     if (lag.length) {
       orderMove(lag, tb.x, tb.y);

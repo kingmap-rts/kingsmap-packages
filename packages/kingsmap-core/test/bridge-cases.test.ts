@@ -20,7 +20,8 @@ import { STRIP } from '../src/sim/systems/bridges';
 import { clearAt, terrainChanged, walkable } from '../src/sim/world/terrain';
 import { addPost } from './support/post';
 import { offGround } from './support/ground';
-import { NAV_R } from '../src/sim/world/navmesh';
+import { NAV_R, waterOf } from '../src/sim/world/navmesh';
+import { sampleField } from '../src/sim/world/field';
 
 const { MAP_W, MAP_H } = rules;
 
@@ -217,19 +218,23 @@ function watch(
         const near = lanes
           .map(L => against(L, b.x, b.y))
           .sort((m, n) => m.d - n.d)[0];
-        if (near.d > ROOM)
+        // (over the water itself: a body on the shore's rim, a bridge's landing, is on the land)
+        if (near.d > ROOM && sampleField(waterOf(terrainMap), b.x, b.y) >= 0.5)
           expect.fail(
             `a ${b === u ? 'unit' : 'soldier'} of unit ${u.id} ${near.d.toFixed(2)} off the planks' middle at ${b.x.toFixed(2)},${b.y.toFixed(2)} (the unit at ${u.x.toFixed(2)},${u.y.toFixed(2)}, path ${JSON.stringify(u.path?.slice(0, 3))})`,
           );
         if (p && !wet(p[0], p[1])) {
-          // it stepped on from the land: from the line, past the water's end
+          // it stepped on from the land: from the line, past the water's end (or from a dry
+          // spit by the planks' line, KAN-169: the smooth coast may leave ground under a bridge a
+          // little way past where its water begins, and the ranks step off it onto the planks)
           const ok = lanes.some(L => {
             const q = against(L, p[0], p[1]);
             return (
-              q.d <= SIDE &&
-              (q.t <= L.w0 + END ||
-                q.t >= L.w1 - END ||
-                L.edges.some(e => Math.abs(q.t - e) <= END))
+              (q.d <= SIDE &&
+                (q.t <= L.w0 + END ||
+                  q.t >= L.w1 - END ||
+                  L.edges.some(e => Math.abs(q.t - e) <= END))) ||
+              (q.d <= SIDE && q.t >= L.w0 && q.t <= L.w1)
             );
           });
           if (!ok)

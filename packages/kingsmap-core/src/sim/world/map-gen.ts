@@ -55,6 +55,7 @@ import {
   ramp,
 } from './field-map';
 import { giveFields } from './navmesh';
+import { tidyWater } from './tidy-water';
 
 /** 0 in the middle of the map, 1 at the middle of an edge: an oval that follows the map's shape */
 export const centreDist = (x: number, y: number) =>
@@ -489,12 +490,18 @@ export function genMap(kind: MapKind = MapKind.Continent) {
   }
   // the walls go up again over the patches and fields that wandered into them (ridge, cross)
   if (kind === MapKind.Ridge || kind === MapKind.Cross) shape(kind, starts);
+  // what looks walkable is walkable: no hairline water, no neck or spit troops cannot stand on, no
+  // islet or pond too small to use (tidy-water.ts)
+  tidyWater(W, M);
+  syncAll();
   // no land joined only across a corner of water in the tile codes (KAN-136): the water there is
   // opened in the field too
   openDiagonals((x, y) => {
     cutDisc(W, x + 0.5, y + 0.5, TILE_R);
     cutDisc(M, x + 0.5, y + 0.5, TILE_R);
   });
+  // (and once more: opening a corner may leave a sliver of its own)
+  tidyWater(W, M);
   syncAll();
   // the simulation and the painted map take the generator's own shapes for these codes
   giveFields(terrainMap, { water: W, mountain: M, forest: F });

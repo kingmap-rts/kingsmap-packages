@@ -18,7 +18,7 @@ import {
   polyAt,
   type NavMesh,
 } from '../world/navmesh';
-import { laneEnds, plankAt, STRIP } from './bridges';
+import { laneEnds, onStrip, plankAt, STRIP } from './bridges';
 import { ways, type Ways } from './ways';
 import { clearAt, forestAt, openLine, walkable } from '../world/terrain';
 import { BODY } from '../config/buildings';
@@ -28,6 +28,7 @@ import {
   footprint,
   footprintsRev,
   gateMouths,
+  shutAt,
 } from '../world/footprints';
 
 /** pieces and road nodes A* expanded since the last reset (not simulation state: benchmarks read it) */
@@ -138,6 +139,16 @@ let searchRev = -1;
 
 /** the open stretch a portal needs between buildings for a body to pass, tiles */
 const PORTAL_ROOM = 0.1;
+/** and the room it needs past a body's own, from the shore and from a footprint, tiles: a gap a
+ * body fits by a hair is shut to the way (troops sent through it slid to and fro there, KAN-169) */
+const PORTAL_MARGIN = 0.1;
+
+/** a body stands at (x, y) with PORTAL_MARGIN to spare (on a bridge's planks: as they are) */
+const roomy = (x: number, y: number) =>
+  walkable(x, y) &&
+  (onStrip(x, y) ||
+    (clearAt(x, y) >= NAV_R - 0.05 + PORTAL_MARGIN &&
+      !shutAt(x, y, BODY + PORTAL_MARGIN)));
 
 /**
  * Is the portal k of the mesh shut by buildings (KAN-169): the mesh knows the land, not the posts,
@@ -171,7 +182,7 @@ function portalShut(m: NavMesh, k: number): boolean {
   for (let s = 0; s <= n && !open; s++) {
     const x = x0 + ((x1 - x0) * s) / n;
     const y = y0 + ((y1 - y0) * s) / n;
-    if (walkable(x, y)) {
+    if (roomy(x, y)) {
       run += len / n;
       if (run >= PORTAL_ROOM || len < PORTAL_ROOM) open = true;
     } else run = 0;

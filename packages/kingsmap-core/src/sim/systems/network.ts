@@ -122,6 +122,16 @@ let cellsFor: {
   sum: string;
   c: Uint8Array;
 } | null = null;
+/** a checksum of a map's codes (to tell when the cells must be worked out again) */
+function sumOf(a: ArrayLike<number>) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < a.length; i++) {
+    h ^= a[i];
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
 function landCells(): Uint8Array {
   const sum = `${sumOf(terrainMap)}:${sumOf(depositMap)}`;
   if (
@@ -158,10 +168,6 @@ interface Measured {
   labor: number[];
 }
 
-/**
- * Walks the lattice cells inside the claims' discs once each: every cell held by a post adds its
- * share of a tile's yield to that post (by what the cell is), and counts for the realm's land.
- */
 /** the lattice cells inside the clearings round the buildings (their forest is cut, KAN-169) */
 function clearedCells(): Uint8Array {
   const W = FIELD_W;
@@ -190,124 +196,128 @@ const kindAt = (kinds: Uint8Array, cut: Uint8Array, k: number) =>
   (kinds[k] & 3) === 2 && cut[k] ? (kinds[k] & ~3) | 1 : kinds[k];
 
 /**
- * The last measure (measureLand), by what it was taken from: the claims, the clearings, the
- * crystal tuning and the map. Most network recomputes leave the claims as they were, and the walk
- * over the lattice is the dearest part of a tick; the same inputs give the same sums, added in the
- * same order, so a repeat is the very same answer.
+ * The lattice as last measured (measureLand, KAN-169): each cell's realm (-1 nobody), the post its
+ * yield goes to and its kind, with integer counts of the cells per realm and per post. A network
+ * recompute that changes a few claims (a post built, taken, burnt) or clearings measures again only
+ * the cells inside those discs; the counts are whole numbers, so they come out the same however
+ * the map got here (a game restored from a snapshot measures from scratch and agrees exactly).
+ * Kept outside the match: a pure cache of the claims, the clearings and the map.
  */
-let lastMeasure: {
-  key: string;
-  map: object;
-  out: Measured;
-  /** post id → its yields (wood, ore, food, crystal) */
-  yields: Map<number, number[]>;
+let measure: {
+  kinds: Uint8Array;
+  claims: string[];
+  clears: string[];
+  own: Int8Array;
+  dep: Int32Array;
+  kind: Uint8Array;
+  /** per realm: cells held, of them land, deposit cells, forest cells */
+  seat: number[][];
+  /** post id -> its cells of ore, crystal, grain, forest, plain */
+  post: Map<number, number[]>;
 } | null = null;
 
-/** a checksum of a map's codes (to tell when the cells must be worked out again) */
-function sumOf(a: ArrayLike<number>) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < a.length; i++) {
-    h ^= a[i];
-    h = Math.imul(h, 0x01000193);
-  }
-  return h >>> 0;
-}
-
-function measureLand(c: readonly number[]): Measured {
-  const key = c.join(',') + '|' + G.clearings.join(',') + '|' + TUNE.crystal;
-  const cells = landCells();
-  if (lastMeasure && lastMeasure.key === key && lastMeasure.map === cells) {
-    for (const [id, y] of lastMeasure.yields) {
-      const b = G.byId.get(id) as Building | undefined;
-      if (!b || b.dead) continue;
-      b.yld.wood += y[0];
-      b.yld.ore += y[1];
-      b.yld.food += y[2];
-      b.yld.crystal += y[3];
-    }
-    const o = lastMeasure.out;
-    return {
-      cells: o.cells.slice(),
-      land: o.land.slice(),
-      labor: o.labor.slice(),
-    };
-  }
-  const yields = new Map<number, number[]>();
-  const out = measureFresh(c, yields);
-  for (const [id, y] of yields) {
-    const b = G.byId.get(id) as Building | undefined;
-    if (!b || b.dead) continue;
-    b.yld.wood += y[0];
-    b.yld.ore += y[1];
-    b.yld.food += y[2];
-    b.yld.crystal += y[3];
-  }
-  lastMeasure = {
-    key,
-    map: cells,
-    out: {
-      cells: out.cells.slice(),
-      land: out.land.slice(),
-      labor: out.labor.slice(),
-    },
-    yields,
-  };
+/** a claim (or a clearing) as one string, to tell which changed */
+function pieces(a: readonly number[], n: number) {
+  const out: string[] = [];
+  for (let i = 0; i < a.length; i += n) out.push(a.slice(i, i + n).join(','));
   return out;
 }
 
-function measureFresh(
-  c: readonly number[],
-  yields: Map<number, number[]>,
-): Measured {
+/** the counts' slot for a cell of kind `kind` (0 ore, 1 crystal, 2 grain, 3 forest, 4 plain) */
+function slotOf(kind: number) {
+  const d = kind >> 2;
+  if (d === ORE) return 0;
+  if (d === CRYSTAL) return 1;
+  if (d === GRAIN) return 2;
+  return (kind & 3) === 2 ? 3 : 4;
+}
+
+/** adds (s = 1) or takes away (s = -1) cell k as it stands in the measure */
+function count(m: NonNullable<typeof measure>, k: number, s: number) {
+  const o = m.own[k];
+  if (o < 0) return;
+  const q = m.seat[o];
+  q[0] += s;
+  const kind = m.kind[k];
+  if (!kind) return;
+  q[1] += s;
+  if (kind >> 2) q[2] += s;
+  else if ((kind & 3) === 2) q[3] += s;
+  let p = m.post.get(m.dep[k]);
+  if (!p) m.post.set(m.dep[k], (p = [0, 0, 0, 0, 0]));
+  p[slotOf(kind)] += s;
+}
+
+function measureLand(c: readonly number[]): Measured {
   const W = FIELD_W;
   const H = FIELD_H;
   const kinds = landCells();
-  const cut = clearedCells();
-  const seen = new Uint8Array(W * H);
-  const cells = new Array(SEATS).fill(0);
-  const land = new Array(SEATS).fill(0);
-  const labor = new Array(SEATS).fill(0);
-  for (let i = 0; i < c.length; i += CLAIM) {
-    const r = c[i + 4];
-    const X0 = Math.max(0, Math.floor((c[i + 2] - r) * SUBC));
-    const X1 = Math.min(W - 1, Math.floor((c[i + 2] + r) * SUBC));
-    const Y0 = Math.max(0, Math.floor((c[i + 3] - r) * SUBC));
-    const Y1 = Math.min(H - 1, Math.floor((c[i + 3] + r) * SUBC));
-    for (let Y = Y0; Y <= Y1; Y++)
-      for (let X = X0; X <= X1; X++) {
-        const k = Y * W + X;
-        if (seen[k]) continue;
-        const x = (X + 0.5) / SUBC;
-        const y = (Y + 0.5) / SUBC;
-        const at = claimAt(c, x, y);
-        if (at.owner < 0) continue;
-        seen[k] = 1;
-        const o = at.owner;
-        cells[o]++;
-        const kind = kindAt(kinds, cut, k);
-        if (!kind) continue;
-        land[o]++;
-        const dep = kind >> 2;
-        if (dep) labor[o] += 0.6;
-        else if ((kind & 3) === 2) labor[o] += 0.15;
-        const b = G.byId.get(at.dep) as Building | undefined;
-        if (!b || b.dead) continue;
-        let yl = yields.get(b.id);
-        if (!yl) yields.set(b.id, (yl = [0, 0, 0, 0]));
-        if (dep === ORE) yl[1] += YIELD_ORE * CELL;
-        else if (dep === CRYSTAL) yl[3] += YIELD_CRYSTAL * TUNE.crystal * CELL;
-        else if (dep === GRAIN) yl[2] += YIELD_GRAIN * CELL;
-        else if ((kind & 3) === 2) yl[0] += YIELD_FOREST * CELL;
-        else {
-          yl[0] += YIELD_PLAIN * CELL;
-          yl[2] += YIELD_PLAIN * CELL;
+  const claims = pieces(c, CLAIM);
+  const clears = pieces(G.clearings, 3);
+  // the boxes of lattice cells to measure again
+  const boxes: number[] = [];
+  const box = (x: number, y: number, r: number) =>
+    boxes.push(
+      Math.max(0, Math.floor((x - r) * SUBC)),
+      Math.max(0, Math.floor((y - r) * SUBC)),
+      Math.min(W - 1, Math.floor((x + r) * SUBC)),
+      Math.min(H - 1, Math.floor((y + r) * SUBC)),
+    );
+  let m = measure;
+  if (!m || m.kinds !== kinds) {
+    m = measure = {
+      kinds,
+      claims: [],
+      clears: [],
+      own: new Int8Array(W * H).fill(-1),
+      dep: new Int32Array(W * H),
+      kind: new Uint8Array(W * H),
+      seat: Array.from({ length: SEATS }, () => [0, 0, 0, 0]),
+      post: new Map(),
+    };
+  }
+  // the claims and clearings that came or went: their discs (a claim's order among those holding a
+  // cell only matters where its own disc lies)
+  const diff = (was: string[], now: string[], fn: (v: number[]) => void) => {
+    const a = new Set(was);
+    const b = new Set(now);
+    for (const p of was) if (!b.has(p)) fn(p.split(',').map(Number));
+    for (const p of now) if (!a.has(p)) fn(p.split(',').map(Number));
+  };
+  diff(m.claims, claims, v => box(v[2], v[3], v[4]));
+  diff(m.clears, clears, v => box(v[0], v[1], v[2]));
+  if (boxes.length) {
+    const cut = clearedCells();
+    const done = new Uint8Array(W * H);
+    for (let b = 0; b < boxes.length; b += 4)
+      for (let Y = boxes[b + 1]; Y <= boxes[b + 3]; Y++)
+        for (let X = boxes[b]; X <= boxes[b + 2]; X++) {
+          const k = Y * W + X;
+          if (done[k]) continue;
+          done[k] = 1;
+          count(m, k, -1);
+          const at = claimAt(c, (X + 0.5) / SUBC, (Y + 0.5) / SUBC);
+          m.own[k] = at.owner;
+          m.dep[k] = at.owner < 0 ? 0 : at.dep;
+          m.kind[k] = kindAt(kinds, cut, k);
+          count(m, k, 1);
         }
-      }
+  }
+  m.claims = claims;
+  m.clears = clears;
+  // the yields of each post from its cells
+  for (const [id, p] of m.post) {
+    const b = G.byId.get(id) as Building | undefined;
+    if (!b || b.dead) continue;
+    b.yld.wood += (p[3] * YIELD_FOREST + p[4] * YIELD_PLAIN) * CELL;
+    b.yld.ore += p[0] * YIELD_ORE * CELL;
+    b.yld.food += (p[2] * YIELD_GRAIN + p[4] * YIELD_PLAIN) * CELL;
+    b.yld.crystal += p[1] * YIELD_CRYSTAL * TUNE.crystal * CELL;
   }
   return {
-    cells: cells.map(v => v * CELL),
-    land: land.map(v => v * CELL),
-    labor: labor.map(v => v * CELL),
+    cells: m.seat.map(q => q[0] * CELL),
+    land: m.seat.map(q => q[1] * CELL),
+    labor: m.seat.map(q => (q[2] * 0.6 + q[3] * 0.15) * CELL),
   };
 }
 

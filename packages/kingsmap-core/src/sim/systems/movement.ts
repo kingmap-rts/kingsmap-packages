@@ -18,7 +18,7 @@ import {
   nearestPass,
   walkWithin,
 } from './pathfinding';
-import { detAtan2, dist, segmentDist, vecLen } from '../util/geometry';
+import { detAtan2, dist, segmentDist, sq, vecLen } from '../util/geometry';
 import {
   alongEdge,
   awayFromEdge,
@@ -115,8 +115,10 @@ export function turn(u: Unit, dx: number, dy: number) {
   u.hy = y / l;
 }
 
-/** a corner of the way counts as passed this close, tiles */
+/** a corner of the way counts as passed this close, tiles (the next one in sight) */
 const PASS = 0.2;
+/** and this close whatever lies beyond it */
+const ON_CORNER = 0.05;
 /** and this close when the next one is in plain sight from here */
 const CORNER_NEAR = 0.8;
 /** the last point counts as reached this close (an exact place in the ranks: END) */
@@ -191,7 +193,11 @@ export function followPath(e: Unit, speed: number, dt: number) {
   while (p.length > 1) {
     const [ax, ay] = p[0];
     const [bx, by] = p[1];
-    if (dist(e.x, e.y, ax, ay) < PASS) {
+    // near the corner: passed, when the next leg's end is in sight from here (by a shore or a
+    // building's edge it may not be: the corner is where the way turns clear of it, so the unit
+    // steps onto it first, KAN-169)
+    const dc = dist(e.x, e.y, ax, ay);
+    if (dc < ON_CORNER || (dc < PASS && inSight(e.x, e.y, bx, by))) {
       p.shift();
       continue;
     }
@@ -223,6 +229,13 @@ export function followPath(e: Unit, speed: number, dt: number) {
     return true;
   }
   const [tx, ty] = p[0];
+  // getting nowhere (sliding to and fro along a building's edge by the shore, say): the way again
+  // from where it stands
+  if (noProgress(e, tx, ty, p.length, dt)) {
+    const [gx, gy] = p[p.length - 1];
+    e.path = findPath(e.x, e.y, gx, gy);
+    return !e.path || !e.path.length;
+  }
   const last = p.length === 1;
   const exact = last && !!e.end;
   if (
@@ -371,20 +384,73 @@ const lastGoal = new WeakMap<Unit, number>();
  */
 export interface MarchMemory {
   goals: Map<Unit, number>;
+  progress: Map<Unit, Progress>;
 }
 
 export function marchMemory(units: readonly Unit[]): MarchMemory {
   const goals = new Map<Unit, number>();
+  const progress = new Map<Unit, Progress>();
   for (const u of units) {
     const g = lastGoal.get(u);
     if (g !== undefined) goals.set(u, g);
+    const q = progressOf.get(u);
+    if (q) progress.set(u, { ...q });
   }
-  return { goals };
+  return { goals, progress };
 }
 
 /** puts back what marchMemory() saved, keyed by the restored units (Game.restore) */
 export function putMarchMemory(m: MarchMemory): void {
   for (const [u, g] of m.goals) lastGoal.set(u, g);
+  for (const [u, q] of m.progress ?? []) progressOf.set(u, { ...q });
+}
+
+/**
+ * How a unit gets on toward the next corner of its way (KAN-169): the corners left when it was
+ * last measured, the nearest it has come to that corner, and how long since it last came nearer.
+ * Kept outside the world like lastGoal (and saved with it): a unit sliding back and forth along a
+ * building's edge by the shore moves every tick but gets nowhere, and finds its way again.
+ */
+interface Progress {
+  left: number;
+  best: number;
+  idle: number;
+}
+const progressOf = new WeakMap<Unit, Progress>();
+
+/** a unit that has come no nearer its next corner for this long finds its way again, seconds */
+const NO_PROGRESS = 2;
+/** coming this much nearer counts as getting on, tiles */
+const GETTING_ON = 0.1;
+
+/** true when u has got nowhere toward its next corner (tx, ty) for NO_PROGRESS seconds */
+function noProgress(u: Unit, tx: number, ty: number, left: number, dt: number) {
+  const d = dist(u.x, u.y, tx, ty);
+  const q = progressOf.get(u);
+  if (!q || q.left !== left || d < q.best - GETTING_ON) {
+    progressOf.set(u, { left, best: d, idle: 0 });
+    return false;
+  }
+  q.idle += dt;
+  if (q.idle < NO_PROGRESS) return false;
+  progressOf.delete(u);
+  return true;
+}
+
+/**
+ * u's last group order sent it to the point (x, y) and it has done that march: it stands where the
+ * way ended (its place, or a shore short of a goal out of reach), fighting nobody (a fight it was
+ * drawn into sends it on along its way again afterwards). The same order again would only find the
+ * same way (KAN-169: a bot's stragglers were sent again every time it thought, each one a search
+ * across a whole island toward an objective over the water)
+ */
+export function marchedTo(u: Unit, x: number, y: number) {
+  return (
+    lastGoal.get(u) === goalKey(inMap(x, MAP_W), inMap(y, MAP_H)) &&
+    !u.tgt &&
+    !(u.path && u.path.length) &&
+    !!u.end
+  );
 }
 
 /** two exact places closer than this share of the room between ranks count as one */
@@ -753,6 +819,8 @@ export function walkTo(u: Unit, t: Unit) {
 
 /** a unit wades at this share of its pace */
 const WADE = 0.5;
+/** a unit shut in a footprint looks this far round it for a spot to step out to, tiles */
+const WADE_LOOK = 2;
 
 /**
  * A unit left in the water (its bridge burnt or gone from under it) wades to the nearest shore at
@@ -776,12 +844,22 @@ export function wade(u: Unit, speed: number, dt: number): boolean {
     const ox = inB.x + (dx / l) * r;
     const oy = inB.y + (dy / l) * r;
     if (walkable(ox, oy)) s = [ox, oy];
-    else
-      for (const [sx, sy] of SPOTS)
-        if (walkable(u.x + sx, u.y + sy)) {
-          s = [u.x + sx, u.y + sy];
-          break;
+    else {
+      // the free spot nearest to that straight way out (KAN-169: the first free one round the unit
+      // changed as it moved, and in a gap between a building and the shore it waded back and forth
+      // between two of them)
+      let best = Infinity;
+      for (const [sx, sy] of SPOTS) {
+        if (sx * sx + sy * sy > WADE_LOOK * WADE_LOOK) break;
+        const px = u.x + sx;
+        const py = u.y + sy;
+        const d = sq(px - ox) + sq(py - oy);
+        if (d < best && walkable(px, py)) {
+          best = d;
+          s = [px, py];
         }
+      }
+    }
   }
   if (!s) s = nearestPass(u.x, u.y, 20);
   if (!s) return true;
