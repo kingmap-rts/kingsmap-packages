@@ -188,6 +188,8 @@ export {
   type Field,
   type KeepLevels,
 } from './sim/world/field';
+// the map's water, mountains and forests: the generator's own fields (KAN-169), or a painted map's
+export { waterOf, mountainOf, forestOf } from './sim/world/navmesh';
 export {
   contourLines,
   area,

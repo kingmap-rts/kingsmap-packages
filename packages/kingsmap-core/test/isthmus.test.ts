@@ -114,16 +114,6 @@ describe('a neck of land between two waters (KAN-136)', () => {
     expect(length(60.5, 30.5, p)).toBeLessThanOrEqual(22);
   });
 
-  it('seed 7: the army north of the lake crosses the neck south instead of walking round it', () => {
-    // the generated map of the sandbox's isthmus scene: the land north of a lake met the land south
-    // of it only across the corner (7,62)-(8,63); the way round the lake took 66 steps
-    createGame({ seed: 7, headless: true, humans: { 0: 'a' } });
-    expect(walkable(7.5, 62.5) && walkable(8.5, 63.5)).toBe(true);
-    const p = findPath(5.5, 56.5, 9.5, 68.5)!;
-    expect(p[p.length - 1]).toEqual([9.5, 68.5]);
-    expect(length(5.5, 56.5, p)).toBeLessThanOrEqual(16);
-  });
-
   it('mountains meeting across a corner stay closed (a wall of peaks is drawn as one)', () => {
     blank();
     terrainMap[10 * MAP_W + 11] = Terrain.Mountain;

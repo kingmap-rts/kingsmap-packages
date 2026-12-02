@@ -423,17 +423,51 @@ const mountains = new WeakMap<object, Field>();
 /** the terrain's checksum the cached fields and mesh were worked out from */
 const sums = new WeakMap<object, number>();
 
+/**
+ * The fields the map generator laid (KAN-169: map-gen.ts draws the water, the mountains and the
+ * forests on the lattice, not by tile), by the checksum of the tile codes it read off them. A map
+ * with those codes takes these fields; one painted over afterwards (a test, the scene sandbox) has
+ * other codes and gets its fields from its tiles. Keyed by the codes, not the array, so a restored
+ * or copied map finds them too. The last few maps only.
+ */
+const given = new Map<
+  number,
+  { water: Field; mountain: Field; forest: Field }
+>();
+const GIVEN_MAX = 8;
+
+/** the generator's fields for this map's tile codes (see given) */
+export function giveFields(
+  terrain: ArrayLike<number> & object,
+  f: { water: Field; mountain: Field; forest: Field },
+) {
+  const sum = checksum(terrain);
+  given.delete(sum);
+  given.set(sum, f);
+  while (given.size > GIVEN_MAX) given.delete(given.keys().next().value!);
+  // anything worked out from this array before is worked out again from the fields
+  meshes.delete(terrain);
+  waters.delete(terrain);
+  forests.delete(terrain);
+  mountains.delete(terrain);
+  sums.delete(terrain);
+}
+
+/** the generator's fields of these tile codes, if it laid them */
+const givenOf = (terrain: ArrayLike<number> & object) =>
+  given.get(sums.get(terrain) ?? checksum(terrain));
+
 /** notes the terrain's checksum the first time anything is worked out from it */
 function noteSum(terrain: ArrayLike<number> & object) {
   if (!sums.has(terrain)) sums.set(terrain, checksum(terrain));
 }
 
-/** the water of a map (field.ts: waterField), kept per terrain array */
+/** the water of a map (the generator's, else field.ts: waterField), kept per terrain array */
 export function waterOf(terrain: ArrayLike<number> & object): Field {
   let w = waters.get(terrain);
   if (!w) {
     noteSum(terrain);
-    waters.set(terrain, (w = waterField(terrain)));
+    waters.set(terrain, (w = givenOf(terrain)?.water ?? waterField(terrain)));
   }
   return w;
 }
@@ -443,7 +477,10 @@ export function mountainOf(terrain: ArrayLike<number> & object): Field {
   let f = mountains.get(terrain);
   if (!f) {
     noteSum(terrain);
-    mountains.set(terrain, (f = kindField(terrain, Terrain.Mountain)));
+    mountains.set(
+      terrain,
+      (f = givenOf(terrain)?.mountain ?? kindField(terrain, Terrain.Mountain)),
+    );
   }
   return f;
 }
@@ -453,7 +490,10 @@ export function forestOf(terrain: ArrayLike<number> & object): Field {
   let f = forests.get(terrain);
   if (!f) {
     noteSum(terrain);
-    forests.set(terrain, (f = kindField(terrain, Terrain.Forest)));
+    forests.set(
+      terrain,
+      (f = givenOf(terrain)?.forest ?? kindField(terrain, Terrain.Forest)),
+    );
   }
   return f;
 }

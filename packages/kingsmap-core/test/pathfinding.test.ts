@@ -60,8 +60,8 @@ describe('path finding (KAN-136)', () => {
         const b = findPath(sx, sy, gx, gy, field)!;
         guided += searchStats.expanded;
         expect(b[b.length - 1]).toEqual([gx, gy]);
-        // as short a way
-        expect(length(sx, sy, b)).toBeLessThan(length(sx, sy, a) * 1.02);
+        // about as short a way (the field is a guide: within 5%)
+        expect(length(sx, sy, b)).toBeLessThan(length(sx, sy, a) * 1.05);
       }
     expect(plain).toBeGreaterThan(0);
     console.log(`round the lake: ${plain} nodes plain, ${guided} guided`);

@@ -35,6 +35,9 @@ interface Lane {
   uy: number;
   w0: number;
   w1: number;
+  /** every point along it where the water begins or ends (a lane over a thin spit has more than
+   * two: KAN-169's generator draws such spits) */
+  edges: number[];
 }
 
 /** off the land itself: on a bridge's planks, or in the water (the ground's own edge: a post's
@@ -51,12 +54,18 @@ function lanesOf(l: { a: Building; b: Building }): Lane[] {
     const uy = (y1 - y0) / len;
     let w0 = len;
     let w1 = 0;
-    for (let t = 0; t <= len; t += 0.02)
-      if (wet(x0 + ux * t, y0 + uy * t)) {
+    const edges: number[] = [];
+    let was: boolean | null = null;
+    for (let t = 0; t <= len; t += 0.02) {
+      const w = wet(x0 + ux * t, y0 + uy * t);
+      if (w) {
         w0 = Math.min(w0, t);
         w1 = Math.max(w1, t);
       }
-    out.push({ x0, y0, x1, y1, len, ux, uy, w0, w1 });
+      if (was !== null && w !== was) edges.push(t);
+      was = w;
+    }
+    out.push({ x0, y0, x1, y1, len, ux, uy, w0, w1, edges });
   }
   return out;
 }
@@ -216,7 +225,12 @@ function watch(
           // it stepped on from the land: from the line, past the water's end
           const ok = lanes.some(L => {
             const q = against(L, p[0], p[1]);
-            return q.d <= SIDE && (q.t <= L.w0 + END || q.t >= L.w1 - END);
+            return (
+              q.d <= SIDE &&
+              (q.t <= L.w0 + END ||
+                q.t >= L.w1 - END ||
+                L.edges.some(e => Math.abs(q.t - e) <= END))
+            );
           });
           if (!ok)
             expect.fail(

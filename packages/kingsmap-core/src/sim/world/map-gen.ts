@@ -1,9 +1,16 @@
 /**
  * Map generation: terrain, start positions, deposits, mana fields and production sites. The map
- * kind (KAN-120) shapes the land: one continent (the original map, unchanged to the last random
- * draw), islands, two mountain walls crossing round a valley of crystals, a ring round an inland
- * sea, or a mountain wall with passes. Every kind gives each castle the same start, and keeps the realms connected by land or
- * by water narrow enough for a road's bridge.
+ * kind (KAN-120) shapes the land: one continent, islands, two mountain walls crossing round a valley
+ * of crystals, a ring round an inland sea, or a mountain wall with passes. Every kind gives each
+ * castle the same start, and keeps the realms connected by land or by water narrow enough for a
+ * road's bridge.
+ *
+ * No tiles for the land's shape (KAN-169): the water, the mountains and the forests are laid as
+ * fields on the lattice (field.ts, field-map.ts) straight from the noise and the shapes (discs,
+ * bands, capsules along the carved ways), so coasts and ranges have their own curves, finer than a
+ * tile. The tile codes (terrainMap) are read off the fields at each tile's middle, for what is still
+ * kept by tile (deposits, sites, the bots' choice of spots); the fields are handed to the navmesh
+ * (giveFields), so the simulation and the painted map use the generator's own shapes.
  */
 import { MapKind } from '@kingmap-rts/kingsmap-types';
 import type { SiteType, Tile } from './types';
@@ -36,6 +43,18 @@ import {
 import { fbm } from '../util/noise';
 import { randomInt, rand } from '../util/rng';
 import { dry } from './terrain';
+import { type Field, newField } from './field';
+import {
+  addDisc,
+  atTile,
+  cutCapsule,
+  cutDisc,
+  eachNode,
+  level,
+  RAMP,
+  ramp,
+} from './field-map';
+import { giveFields } from './navmesh';
 
 /** 0 in the middle of the map, 1 at the middle of an edge: an oval that follows the map's shape */
 export const centreDist = (x: number, y: number) =>
@@ -58,14 +77,14 @@ const clearOfPeaks = (x: number, y: number) =>
       terrainMap[tileIndex(x + dx, y + dy)] !== Terrain.Mountain,
   );
 
-/** level every mountain within a peak's drawn reach of (x, y) to plain */
+/** level every mountain within a peak's drawn reach of (x, y) to plain (in the fields too) */
 const levelPeaks = (x: number, y: number) => {
   for (const [dx, dy] of PEAK_REACH)
     if (
       inBounds(x + dx, y + dy) &&
       terrainMap[tileIndex(x + dx, y + dy)] === Terrain.Mountain
     )
-      terrainMap[tileIndex(x + dx, y + dy)] = Terrain.Plain;
+      clearTile(x + dx, y + dy, ['m']);
 };
 
 /** half the width of a mountain wall (ridge, cross), tiles */
@@ -88,37 +107,95 @@ export function inManaZone(kind: MapKind, x: number, y: number): boolean {
   return r <= CENTRE_OVAL;
 }
 
-/** the ground before shaping: plain, water, mountain or forest from two noise layers */
-function baseTerrain(kind: MapKind, x: number, y: number, s: number): Terrain {
-  const f = fbm(x / 6 + 50, y / 6 + 50, s + 7);
-  if (kind === MapKind.Archipelago) {
-    // smaller, sparser land: islands rise where the noise is high
-    const h = fbm(x / 7, y / 7, s);
-    if (h < 0.56) return Terrain.Water;
-    if (h > 0.74) return Terrain.Mountain;
-    return f > 0.58 ? Terrain.Forest : Terrain.Plain;
-  }
-  const h = fbm(x / 10, y / 10, s);
-  // the other kinds keep fewer lakes and peaks of their own: their shape is the obstacle
-  const wet = kind === MapKind.Continent ? 0.37 : 0.3;
-  const high = kind === MapKind.Continent ? 0.66 : 0.72;
-  if (h < wet) return Terrain.Water;
-  if (h > high) return Terrain.Mountain;
-  if (f > 0.56) return Terrain.Forest;
-  return Terrain.Plain;
+/** the fields being laid: water, mountains, forests */
+let W: Field = newField();
+let M: Field = newField();
+let F: Field = newField();
+
+/** field units a unit of the noise is worth across an edge (a coast ramps over about half a tile) */
+const NOISE_GAIN = 100000;
+/** half the width of a carved way (castle to castle, to the middle), tiles */
+const WAY_HALF = 1.6;
+
+/** the tile codes of the box (tiles, inclusive) read off the fields at each tile's middle */
+function sync(x0: number, y0: number, x1: number, y1: number) {
+  for (
+    let y = Math.max(0, Math.floor(y0));
+    y <= Math.min(MAP_H - 1, Math.ceil(y1));
+    y++
+  )
+    for (
+      let x = Math.max(0, Math.floor(x0));
+      x <= Math.min(MAP_W - 1, Math.ceil(x1));
+      x++
+    ) {
+      const k = tileIndex(x, y);
+      terrainMap[k] =
+        atTile(W, x, y) >= FIELD_HALF_V
+          ? Terrain.Water
+          : atTile(M, x, y) >= FIELD_HALF_V
+            ? Terrain.Mountain
+            : atTile(F, x, y) >= FIELD_HALF_V
+              ? Terrain.Forest
+              : Terrain.Plain;
+      if (terrainMap[k] === Terrain.Water || terrainMap[k] === Terrain.Mountain)
+        depositMap[k] = 0;
+    }
+}
+const FIELD_HALF_V = ramp(0);
+
+const syncAll = () => sync(0, 0, MAP_W - 1, MAP_H - 1);
+
+/** a disc of plain land (an island, a clearing): no water, peak (or forest) in it */
+function plainDisc(x0: number, y0: number, r: number, forest = false) {
+  // (the tiles' disc it stood for: every tile whose middle lies within sqrt(r² + 1))
+  const R = Math.sqrt(r * r + 1) + 0.3;
+  cutDisc(W, x0 + 0.5, y0 + 0.5, R);
+  cutDisc(M, x0 + 0.5, y0 + 0.5, R);
+  if (forest) cutDisc(F, x0 + 0.5, y0 + 0.5, R);
+  sync(x0 - R - 1, y0 - R - 1, x0 + R + 1, y0 + R + 1);
 }
 
-/** a round patch of plain (an island, a clearing) */
-function plainDisc(x0: number, y0: number, r: number) {
-  for (let dy = -r; dy <= r; dy++)
-    for (let dx = -r; dx <= r; dx++) {
-      const x = x0 + dx;
-      const y = y0 + dy;
-      if (!inBounds(x, y) || dx * dx + dy * dy > r * r + 1) continue;
-      const k = tileIndex(x, y);
-      if (terrainMap[k] === Terrain.Water || terrainMap[k] === Terrain.Mountain)
-        terrainMap[k] = Terrain.Plain;
+/** tile (x, y) made plain ground in the fields (its middle and round it) */
+function clearTile(x: number, y: number, what: ('w' | 'm' | 'f')[]) {
+  for (const c of what)
+    cutDisc(c === 'w' ? W : c === 'm' ? M : F, x + 0.5, y + 0.5, TILE_R);
+  sync(x - 1, y - 1, x + 1, y + 1);
+}
+/** a tile's disc in the fields: its middle and the middles of its sides held, its corners rounded */
+const TILE_R = 0.62;
+
+/** the ground before shaping: water, mountains and forests laid from two noise layers */
+function baseFields(kind: MapKind, s: number) {
+  eachNode(0, 0, MAP_W, MAP_H, (k, x, y) => {
+    // (the noise is read where the tile codes used to read it, at a tile's corner: the same scale)
+    const f = fbm(x / 6 + 50, y / 6 + 50, s + 7);
+    let wet: number;
+    let high: number;
+    let h: number;
+    let woods: number;
+    if (kind === MapKind.Archipelago) {
+      // smaller, sparser land: islands rise where the noise is high
+      h = fbm(x / 7, y / 7, s);
+      wet = 0.56;
+      high = 0.74;
+      woods = 0.58;
+    } else {
+      h = fbm(x / 10, y / 10, s);
+      // the other kinds keep fewer lakes and peaks of their own: their shape is the obstacle
+      wet = kind === MapKind.Continent ? 0.37 : 0.3;
+      high = kind === MapKind.Continent ? 0.66 : 0.72;
+      woods = 0.56;
     }
+    W[k] = level(wet - h, NOISE_GAIN);
+    M[k] = level(h - high, NOISE_GAIN);
+    // forest only on the land
+    F[k] = Math.min(
+      level(f - woods, NOISE_GAIN),
+      level(h - wet, NOISE_GAIN),
+      level(high - h, NOISE_GAIN),
+    );
+  });
 }
 
 /** the shape laid over the map after the castles' ways are carved */
@@ -134,150 +211,92 @@ function shape(kind: MapKind, starts: Tile[]) {
     // halfway between the valley and the edge, on each side
     const midX = Math.round((cx - valleyX) / 2);
     const midY = Math.round((cy - valleyY) / 2);
-    const passX = [midX, MAP_W - 1 - midX];
-    const passY = [midY, MAP_H - 1 - midY];
-    const rock = (x: number, y: number) => {
-      if (!inBounds(x, y) || centreDist(x, y) < VALLEY_R) return;
-      terrainMap[tileIndex(x, y)] = Terrain.Mountain;
-      depositMap[tileIndex(x, y)] = 0;
-    };
-    for (let y = 0; y < MAP_H; y++) {
-      if (passY.some(p => Math.abs(y - p) <= 1)) continue;
-      const bend = Math.round(2 * detSin(y / 8 + phase));
-      for (let x = cx - WALL_HALF + bend; x <= cx + WALL_HALF - 1 + bend; x++)
-        rock(x, y);
-    }
-    for (let x = 0; x < MAP_W; x++) {
-      if (passX.some(p => Math.abs(x - p) <= 1)) continue;
-      const bend = Math.round(2 * detCos(x / 10 + phase));
-      for (let y = cy - WALL_HALF + bend; y <= cy + WALL_HALF - 1 + bend; y++)
-        rock(x, y);
-    }
-    // the valley: open ground, no lakes or peaks in it
-    for (let y = cy - valleyY - 1; y <= cy + valleyY + 1; y++)
-      for (let x = cx - valleyX - 1; x <= cx + valleyX + 1; x++) {
-        if (!inBounds(x, y) || centreDist(x, y) >= VALLEY_R) continue;
-        const k = tileIndex(x, y);
-        if (
-          terrainMap[k] === Terrain.Water ||
-          terrainMap[k] === Terrain.Mountain
-        )
-          terrainMap[k] = Terrain.Plain;
+    const passX = [midX + 0.5, MAP_W - 0.5 - midX];
+    const passY = [midY + 0.5, MAP_H - 0.5 - midY];
+    eachNode(0, 0, MAP_W, MAP_H, (k, x, y) => {
+      // the valley's oval (in its own units, as centreDist), as a distance in tiles
+      const inValley = (VALLEY_R - centreDist(x, y)) * cx;
+      // down the map: a band WALL_HALF each side of its bending middle line
+      const bx = cx + 2 * detSin(y / 8 + phase);
+      const by = cy + 2 * detCos(x / 10 + phase);
+      let wall = Math.max(
+        WALL_HALF - Math.abs(x - bx),
+        WALL_HALF - Math.abs(y - by),
+      );
+      // the passes: no wall within 1.5 tiles of a pass's line, and no peak of the noise's own in
+      // its way across the wall's band either (open ground through)
+      let pass = -1e9;
+      for (const p of passY)
+        if (Math.abs(x - bx) <= WALL_HALF + 2)
+          pass = Math.max(pass, 1.5 - Math.abs(y - p));
+      for (const p of passX)
+        if (Math.abs(y - by) <= WALL_HALF + 2)
+          pass = Math.max(pass, 1.5 - Math.abs(x - p));
+      wall = Math.min(wall, -pass, -inValley);
+      const v = ramp(wall);
+      if (v > M[k]) M[k] = v;
+      if (v >= FIELD_HALF_V) W[k] = Math.min(W[k], ramp(-wall));
+      if (pass > -RAMP) {
+        const c = ramp(-pass);
+        if (c < M[k]) M[k] = c;
+        if (c < W[k]) W[k] = c;
       }
+      // the valley: open ground, no lakes or peaks in it
+      if (inValley > -1) {
+        const c = ramp(-inValley - 1);
+        if (c < W[k]) W[k] = c;
+        if (c < M[k]) M[k] = c;
+      }
+    });
   } else if (kind === MapKind.Ridge) {
     // a wall of mountains down the middle, bending a little, with three passes (top, middle,
-    // bottom); the passes are clear of mountains for a few tiles each side
-    const passes = [Math.round(MAP_H * 0.2), cy, Math.round(MAP_H * 0.8)];
-    for (let y = 0; y < MAP_H; y++) {
-      const bend = Math.round(
-        2.5 * detSin(y / 8 + (matchState.seed % 628) / 100),
-      );
-      const pass = passes.some(p => Math.abs(y - p) <= 1);
-      for (
-        let x = cx - WALL_HALF - 4 + bend;
-        x <= cx + WALL_HALF + 3 + bend;
-        x++
-      ) {
-        const k = tileIndex(x, y);
-        const wall =
-          x >= cx - WALL_HALF + bend && x <= cx + WALL_HALF - 1 + bend;
-        if (pass) {
-          if (terrainMap[k] !== Terrain.Forest) terrainMap[k] = Terrain.Plain;
-        } else if (wall) {
-          terrainMap[k] = Terrain.Mountain;
-          depositMap[k] = 0;
-        }
+    // bottom); the passes are clear of mountains and water for a few tiles each side
+    const passes = [Math.round(MAP_H * 0.2), cy, Math.round(MAP_H * 0.8)].map(
+      p => p + 0.5,
+    );
+    const phase = (matchState.seed % 628) / 100;
+    eachNode(0, 0, MAP_W, MAP_H, (k, x, y) => {
+      const bx = cx + 2.5 * detSin(y / 8 + phase);
+      let wall = WALL_HALF - Math.abs(x - bx);
+      let pass = -1e9;
+      for (const p of passes) pass = Math.max(pass, 1.5 - Math.abs(y - p));
+      if (pass > 0 && Math.abs(x - bx) <= WALL_HALF + 4.5) {
+        const c = ramp(-pass);
+        if (c < W[k]) W[k] = c;
+        if (c < M[k]) M[k] = c;
+        return;
       }
-    }
+      wall = Math.min(wall, -pass);
+      const v = ramp(wall);
+      if (v > M[k]) M[k] = v;
+      if (v >= FIELD_HALF_V) {
+        W[k] = Math.min(W[k], ramp(-wall));
+        F[k] = Math.min(F[k], ramp(-wall));
+      }
+    });
   } else if (kind === MapKind.Inland) {
     // an inland sea in the middle, its shore ragged
-    for (let y = 0; y < MAP_H; y++)
-      for (let x = 0; x < MAP_W; x++) {
-        const r =
-          centreDist(x, y) +
-          (fbm(x / 5, y / 5, matchState.seed % 613) - 0.5) * 0.12;
-        if (r < SEA_R) {
-          terrainMap[tileIndex(x, y)] = Terrain.Water;
-          depositMap[tileIndex(x, y)] = 0;
-        }
-      }
+    eachNode(0, 0, MAP_W, MAP_H, (k, x, y) => {
+      const r =
+        centreDist(x, y) +
+        (fbm(x / 5, y / 5, matchState.seed % 613) - 0.5) * 0.12;
+      const v = ramp((SEA_R - r) * cx);
+      if (v > W[k]) W[k] = v;
+    });
   }
+  syncAll();
   // every castle keeps its clearing whatever the shape did near it
   for (const [sx, sy] of starts) plainDisc(sx, sy, 4);
 }
 
-/**
- * Land that meets only across a tile corner, with water on the other two tiles of the corner
- * (KAN-136): A* never cuts a corner, so troops cannot step across it, yet the painted coast (a
- * blurred field) mostly draws it as one piece of land - an isthmus between a lake and a river that
- * the army walks round. Each such corner gets one of its water tiles turned to plain, so the land
- * there is two tiles wide where it looks joined; the water's own link across that corner was a
- * corner-only one too, so no sea or river is cut that was joined before. Of two water tiles the one
- * with fewer water tiles beside it (the thinner end) goes, the first of them on a tie. Corners of
- * mountains only stay closed (a wall of peaks is drawn as one). Repeats until no such corner is left
- * (each pass only removes water, so it ends). Returns the tiles turned to land.
- */
-export function openDiagonals(): number {
-  const ground = (x: number, y: number) => {
-    const t = terrainMap[tileIndex(x, y)];
-    return t === Terrain.Plain || t === Terrain.Forest;
-  };
-  const water = (x: number, y: number) =>
-    terrainMap[tileIndex(x, y)] === Terrain.Water;
-  const wet = (x: number, y: number) => {
-    let n = 0;
-    for (const [dx, dy] of [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ])
-      if (inBounds(x + dx, y + dy) && water(x + dx, y + dy)) n++;
-    return n;
-  };
-  let opened = 0;
-  for (let changed = true; changed;) {
-    changed = false;
-    for (let y = 0; y < MAP_H - 1; y++)
-      for (let x = 0; x < MAP_W - 1; x++) {
-        // the corner's four tiles: a b / c d
-        const a = ground(x, y);
-        const b = ground(x + 1, y);
-        const c = ground(x, y + 1);
-        const d = ground(x + 1, y + 1);
-        let shut: Tile[];
-        if (a && d && !b && !c)
-          shut = [
-            [x + 1, y],
-            [x, y + 1],
-          ];
-        else if (b && c && !a && !d)
-          shut = [
-            [x, y],
-            [x + 1, y + 1],
-          ];
-        else continue;
-        const open = shut.filter(([sx, sy]) => water(sx, sy));
-        if (!open.length) continue;
-        let [ox, oy] = open[0];
-        if (open.length > 1 && wet(open[1][0], open[1][1]) < wet(ox, oy))
-          [ox, oy] = open[1];
-        terrainMap[tileIndex(ox, oy)] = Terrain.Plain;
-        depositMap[tileIndex(ox, oy)] = 0;
-        opened++;
-        changed = true;
-      }
-  }
-  return opened;
-}
-
 export function genMap(kind: MapKind = MapKind.Continent) {
   const s = matchState.seed % 10000;
-  for (let y = 0; y < MAP_H; y++)
-    for (let x = 0; x < MAP_W; x++) {
-      terrainMap[tileIndex(x, y)] = baseTerrain(kind, x, y, s);
-      depositMap[tileIndex(x, y)] = 0;
-    }
+  W = newField();
+  M = newField();
+  F = newField();
+  baseFields(kind, s);
+  depositMap.fill(0);
+  syncAll();
   const cx = MAP_W >> 1;
   const cy = MAP_H >> 1;
   // ridge: no castle on the middle line (the wall runs there)
@@ -303,23 +322,16 @@ export function genMap(kind: MapKind = MapKind.Continent) {
       Math.round(cy + detSin(a) * (cy - 8)),
     ]);
   }
+  /** a way of open ground between two tiles' middles: no water or peaks along it */
   const carve = (x0: number, y0: number, x1: number, y1: number) => {
-    const n = Math.ceil(dist(x0, y0, x1, y1));
-    for (let i = 0; i <= n; i++) {
-      const x = Math.round(x0 + ((x1 - x0) * i) / n);
-      const y = Math.round(y0 + ((y1 - y0) * i) / n);
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++) {
-          const X = x + dx;
-          const Y = y + dy;
-          if (
-            inBounds(X, Y) &&
-            (terrainMap[tileIndex(X, Y)] === Terrain.Water ||
-              terrainMap[tileIndex(X, Y)] === Terrain.Mountain)
-          )
-            terrainMap[tileIndex(X, Y)] = Terrain.Plain;
-        }
-    }
+    cutCapsule(W, x0 + 0.5, y0 + 0.5, x1 + 0.5, y1 + 0.5, WAY_HALF);
+    cutCapsule(M, x0 + 0.5, y0 + 0.5, x1 + 0.5, y1 + 0.5, WAY_HALF);
+    sync(
+      Math.min(x0, x1) - 3,
+      Math.min(y0, y1) - 3,
+      Math.max(x0, x1) + 3,
+      Math.max(y0, y1) + 3,
+    );
   };
   /** islands: stepping stones along the way instead of a land road (each gap a bridge's span) */
   const stones = (x0: number, y0: number, x1: number, y1: number) => {
@@ -368,7 +380,8 @@ export function genMap(kind: MapKind = MapKind.Continent) {
       if (inBounds(x, y)) {
         const k = tileIndex(x, y);
         if (kind === 'forest') {
-          terrainMap[k] = Terrain.Forest;
+          addDisc(F, x + 0.5, y + 0.5, TILE_R);
+          clearTile(x, y, ['w', 'm']);
           depositMap[k] = 0;
         } else if (
           kind !== 'grain' ||
@@ -378,7 +391,7 @@ export function genMap(kind: MapKind = MapKind.Continent) {
             clearOfPeaks(x, y))
         ) {
           if (level) levelPeaks(x, y);
-          terrainMap[k] = Terrain.Plain;
+          clearTile(x, y, ['w', 'm', 'f']);
           depositMap[k] =
             kind === 'ore'
               ? Deposit.Ore
@@ -392,20 +405,23 @@ export function genMap(kind: MapKind = MapKind.Continent) {
     }
   };
   for (const [sx, sy] of starts) {
+    // the start's clearing: open ground, nothing on it
+    const R = Math.sqrt(17) + 0.4;
+    cutDisc(W, sx + 0.5, sy + 0.5, R);
+    cutDisc(M, sx + 0.5, sy + 0.5, R);
+    cutDisc(F, sx + 0.5, sy + 0.5, R);
+    sync(sx - 6, sy - 6, sx + 6, sy + 6);
     for (let dy = -4; dy <= 4; dy++)
-      for (let dx = -4; dx <= 4; dx++) {
-        if (inBounds(sx + dx, sy + dy) && dx * dx + dy * dy <= 17) {
-          terrainMap[tileIndex(sx + dx, sy + dy)] = Terrain.Plain;
+      for (let dx = -4; dx <= 4; dx++)
+        if (inBounds(sx + dx, sy + dy) && dx * dx + dy * dy <= 17)
           depositMap[tileIndex(sx + dx, sy + dy)] = 0;
-        }
-      }
     const dx = Math.sign(cx - sx);
     const dy = Math.sign(cy - sy);
     patch(sx + dx * 4, sy - dy, 'ore', 5);
     patch(sx - dx, sy + dy * 4, 'grain', 6, true);
     patch(sx - dx * 3, sy - dy * 3, 'forest', 4);
     patch(sx + dx * 3, sy + dy * 3, 'forest', 5);
-    terrainMap[tileIndex(sx, sy)] = Terrain.Plain;
+    clearTile(sx, sy, ['w', 'm', 'f']);
     depositMap[tileIndex(sx, sy)] = 0;
   }
   const farFromStarts = (x: number, y: number) =>
@@ -465,23 +481,97 @@ export function genMap(kind: MapKind = MapKind.Continent) {
         const Y = y + dy;
         if (!dry(X, Y)) continue;
         if (dx && dy && rand() < 0.4) continue;
-        const kk = tileIndex(X, Y);
-        terrainMap[kk] = Terrain.Plain;
-        depositMap[kk] = Deposit.Crystal;
+        clearTile(X, Y, ['f']);
+        depositMap[tileIndex(X, Y)] = Deposit.Crystal;
       }
     fields.push([x, y]);
     k++;
   }
   // the walls go up again over the patches and fields that wandered into them (ridge, cross)
   if (kind === MapKind.Ridge || kind === MapKind.Cross) shape(kind, starts);
-  // no land joined only across a corner of water: it looks joined but troops cannot pass (KAN-136)
-  openDiagonals();
+  // no land joined only across a corner of water in the tile codes (KAN-136): the water there is
+  // opened in the field too
+  openDiagonals((x, y) => {
+    cutDisc(W, x + 0.5, y + 0.5, TILE_R);
+    cutDisc(M, x + 0.5, y + 0.5, TILE_R);
+  });
+  syncAll();
+  // the simulation and the painted map take the generator's own shapes for these codes
+  giveFields(terrainMap, { water: W, mountain: M, forest: F });
   genSites(starts, kind);
   matchState.landTiles = 0;
   for (let k = 0; k < TILES; k++)
     if (terrainMap[k] === Terrain.Plain || terrainMap[k] === Terrain.Forest)
       matchState.landTiles++;
   return starts;
+}
+
+/**
+ * Land that meets only across a tile corner, with water on the other two tiles of the corner
+ * (KAN-136): A* never cuts a corner, so troops cannot step across it, yet the painted coast (a
+ * blurred field) mostly draws it as one piece of land - an isthmus between a lake and a river that
+ * the army walks round. Each such corner gets one of its water tiles turned to plain, so the land
+ * there is two tiles wide where it looks joined; the water's own link across that corner was a
+ * corner-only one too, so no sea or river is cut that was joined before. Of two water tiles the one
+ * with fewer water tiles beside it (the thinner end) goes, the first of them on a tie. Corners of
+ * mountains only stay closed (a wall of peaks is drawn as one). Repeats until no such corner is left
+ * (each pass only removes water, so it ends). Returns the tiles turned to land.
+ */
+export function openDiagonals(
+  opened1?: (x: number, y: number) => void,
+): number {
+  const ground = (x: number, y: number) => {
+    const t = terrainMap[tileIndex(x, y)];
+    return t === Terrain.Plain || t === Terrain.Forest;
+  };
+  const water = (x: number, y: number) =>
+    terrainMap[tileIndex(x, y)] === Terrain.Water;
+  const wet = (x: number, y: number) => {
+    let n = 0;
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ])
+      if (inBounds(x + dx, y + dy) && water(x + dx, y + dy)) n++;
+    return n;
+  };
+  let opened = 0;
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let y = 0; y < MAP_H - 1; y++)
+      for (let x = 0; x < MAP_W - 1; x++) {
+        // the corner's four tiles: a b / c d
+        const a = ground(x, y);
+        const b = ground(x + 1, y);
+        const c = ground(x, y + 1);
+        const d = ground(x + 1, y + 1);
+        let shut: Tile[];
+        if (a && d && !b && !c)
+          shut = [
+            [x + 1, y],
+            [x, y + 1],
+          ];
+        else if (b && c && !a && !d)
+          shut = [
+            [x, y],
+            [x + 1, y + 1],
+          ];
+        else continue;
+        const open = shut.filter(([sx, sy]) => water(sx, sy));
+        if (!open.length) continue;
+        let [ox, oy] = open[0];
+        if (open.length > 1 && wet(open[1][0], open[1][1]) < wet(ox, oy))
+          [ox, oy] = open[1];
+        terrainMap[tileIndex(ox, oy)] = Terrain.Plain;
+        depositMap[tileIndex(ox, oy)] = 0;
+        opened1?.(ox, oy);
+        opened++;
+        changed = true;
+      }
+  }
+  return opened;
 }
 
 export function genSites(starts: Tile[], kind: MapKind = MapKind.Continent) {
