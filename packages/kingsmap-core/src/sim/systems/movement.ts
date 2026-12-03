@@ -239,10 +239,13 @@ export function followPath(e: Unit, speed: number, dt: number) {
   const [tx, ty] = p[0];
   // getting nowhere (sliding to and fro along a building's edge by the shore, say): the way again
   // from where it stands
+  // (and on along it in the same tick: a search never makes a walker stand, KAN-198; the new way
+  // starts with its progress cleared, so this is done once)
   if (noProgress(e, tx, ty, p.length, dt)) {
     const [gx, gy] = p[p.length - 1];
     e.path = findPath(e.x, e.y, gx, gy);
-    return !e.path || !e.path.length;
+    if (!e.path || !e.path.length) return true;
+    return followPath(e, speed, dt);
   }
   const last = p.length === 1;
   const exact = last && !!e.end;
