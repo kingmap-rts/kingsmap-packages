@@ -397,6 +397,12 @@ const same = (a: readonly number[], b: readonly number[]) => {
   return true;
 };
 
+/**
+ * How often the land was measured and how often the last measure was kept, nothing having changed
+ * (KAN-90; for audits and benches, not part of the simulated state)
+ */
+export const territoryStats = { measured: 0, kept: 0 };
+
 export function computeTerritory() {
   const claims = makeClaims();
   const was = laidFor.get(G);
@@ -408,9 +414,11 @@ export function computeTerritory() {
     same(G.claims, claims)
   ) {
     G.terrV = (G.terrV || 0) + 1; // render hint, not part of the simulated state
+    territoryStats.kept++;
     measured = was.measured;
     return measured;
   }
+  territoryStats.measured++;
   G.claims = claims;
   for (const b of G.buildings) {
     if (!b.dead && isDepot(b)) for (const k of RESOURCES) b.yld[k] = 0;
