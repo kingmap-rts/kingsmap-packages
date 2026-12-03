@@ -39,6 +39,9 @@ the PR, and bump the **minor** version.
 
 - `docs/combat.md` — how combat works end to end (squads, soldier-level melee, damage, what the
   front end draws). Keep it in step when combat changes.
+- `docs/gridless-core.md` — the map and movement without a grid: the navmesh, way-finding and its
+  repaths, roads and bridges, buildings at points, realms of circles, the map generator. Keep it in
+  step when movement, the map or the network changes.
 - `sim/config/*` — pure data, typed (`UnitSpec`, `PathSpec`, …). Balance changes go here.
 - `sim/systems/*` — one mechanic per file; functions work on the active match (`G` from
   `sim/state.ts`). New per-tick work is called from `sim/update.ts`.
