@@ -9,6 +9,7 @@ import {
 import { hasPerk } from '../modifiers';
 import { G } from '../state';
 import { dist } from '../util/geometry';
+import type { Unit } from '../world/types';
 
 /** health a second a building gets back now: from the builders by it, and on its own with repair crews */
 export function repairRate(
@@ -16,10 +17,11 @@ export function repairRate(
   by: number,
   owner: number,
   calm: boolean,
+  builders: readonly Unit[] = G.units,
 ) {
   const crews = hasPerk(G.players[owner], 'repair');
   let n = 0;
-  for (const u of G.units) {
+  for (const u of builders) {
     if (u.dead || u.type !== 'builder' || u.owner !== owner || u.mv) continue;
     if (
       Math.abs(u.x - bx) <= REPAIR_R &&
@@ -34,9 +36,19 @@ export function repairRate(
 }
 
 export function repairTick(dt: number) {
+  // (the builders listed once a tick, in their order, not looked for among all units for every
+  // damaged building, KAN-184)
+  let builders: Unit[] | null = null;
   for (const b of G.buildings) {
     if (b.dead || b.hp >= b.maxhp || b.owner < 0) continue;
-    const r = repairRate(b.x, b.y, b.owner, G.t - b.lastHit > REPAIR_CALM);
+    builders ??= G.units.filter(u => !u.dead && u.type === 'builder');
+    const r = repairRate(
+      b.x,
+      b.y,
+      b.owner,
+      G.t - b.lastHit > REPAIR_CALM,
+      builders,
+    );
     if (r > 0) b.hp = Math.min(b.maxhp, b.hp + r * dt);
   }
 }

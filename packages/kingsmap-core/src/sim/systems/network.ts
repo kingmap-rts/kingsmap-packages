@@ -28,6 +28,7 @@ import { hostile, supplyDeps } from './diplomacy';
 import { roadRoute } from './roads';
 import { routeLength } from './roadTravel';
 import { builderTick, sabotageTick } from './sabotage';
+import { UnitBuckets } from './unitBuckets';
 import { dist, segmentDist, sq } from '../util/geometry';
 import { FIELD_H, FIELD_SUB, FIELD_W, inField } from '../world/field';
 import { forestOf, mountainOf, waterOf } from '../world/navmesh';
@@ -42,21 +43,39 @@ const ORE = Deposit.Ore;
 const CRYSTAL = Deposit.Crystal;
 const GRAIN = Deposit.Grain;
 
-/** Is the road a–b cut for its owner? `by` is the seat with the most soldiers on it (-1 when it burns). */
+/** what linkBlocked says (one object, filled again by every call: read it before the next) */
+const cutNow = { blocked: false, by: -1 };
+/** per seat: its troops on the road being looked at (linkBlocked's scratch) */
+const onRoad = new Array<number>(SEATS).fill(0);
+
+/**
+ * Is the road a–b cut for its owner? `by` is the seat with the most soldiers on it (-1 when it
+ * burns). The units along it come from `ub` when given (the network update files them once,
+ * KAN-184), else from all of G.units; the answer is the same. The result is reused by the next call.
+ */
 export function linkBlocked(
   a: Building,
   b: Building,
   owner: number,
+  ub?: UnitBuckets,
 ): { blocked: boolean; by: number } {
-  if ((G.sab.get(linkKey(a, b)) || 0) > G.t) return { blocked: true, by: -1 };
+  if ((G.sab.get(linkKey(a, b)) || 0) > G.t) {
+    cutNow.blocked = true;
+    cutNow.by = -1;
+    return cutNow;
+  }
   const ax = a.x;
   const ay = a.y;
   const bx = b.x;
   const by = b.y;
   let foe = 0;
   let fr = 0;
-  const fo = new Array(SEATS).fill(0);
-  for (const u of G.units) {
+  onRoad.fill(0);
+  const us = G.units;
+  const near = ub ? ub.along(ax, ay, bx, by, 1.2) : null;
+  const n = near ? near.length : us.length;
+  for (let k = 0; k < n; k++) {
+    const u = us[near ? near[k] : k];
     if (u.dead) continue;
     if (
       u.x < Math.min(ax, bx) - 1.2 ||
@@ -70,14 +89,23 @@ export function linkBlocked(
       if (u.owner === owner) fr += nn;
       else if (hostile(owner, u.owner)) {
         foe += nn;
-        fo[u.owner] += nn;
+        onRoad[u.owner] += nn;
       }
     }
   }
-  const cutter = fo.indexOf(Math.max(...fo));
-  if (a.spec === 'fort' || b.spec === 'fort')
-    return { blocked: foe >= 3 && foe > fr * 2, by: cutter };
-  return { blocked: foe > 0 && foe > fr, by: cutter };
+  let most = onRoad[0];
+  let cutter = 0;
+  for (let i = 1; i < SEATS; i++)
+    if (onRoad[i] > most) {
+      most = onRoad[i];
+      cutter = i;
+    }
+  cutNow.by = cutter;
+  cutNow.blocked =
+    a.spec === 'fort' || b.spec === 'fort'
+      ? foe >= 3 && foe > fr * 2
+      : foe > 0 && foe > fr;
+  return cutNow;
 }
 
 /**
@@ -685,9 +713,11 @@ export function roadPreview(p: Player, x: number, y: number): RoadPreview {
 }
 
 export function recomputeNetwork() {
-  captureTick(0.4);
-  sabotageTick(0.4);
-  builderTick();
+  // the live units filed once for the passes below (nobody moves in this update, KAN-184)
+  const ub = new UnitBuckets();
+  captureTick(0.4, ub);
+  sabotageTick(0.4, ub);
+  builderTick(ub);
   G.links = [];
   const deps = Array.from({ length: SEATS }, (): Building[] => []);
   const wasLinked = new Set<number>();
@@ -713,7 +743,7 @@ export function recomputeNetwork() {
       const key = linkKey(a, b);
       // a road ward or a king's highway cannot be cut
       const safe = p.wardUntil > G.t || (G.royal.get(key) || 0) > G.t;
-      const cut = safe ? null : linkBlocked(a, b, p.id);
+      const cut = safe ? null : linkBlocked(a, b, p.id, ub);
       const bl = cut ? cut.blocked : false;
       if (cut && cut.blocked) {
         p.stats.cutSuffer += 0.4;

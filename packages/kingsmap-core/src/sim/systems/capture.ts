@@ -14,6 +14,7 @@ import {
   CAPTURERS,
   NON_CAPTURERS,
 } from '../config/network';
+import type { UnitBuckets } from './unitBuckets';
 import { G } from '../state';
 import { hostile } from './diplomacy';
 import { dist } from '../util/geometry';
@@ -71,7 +72,8 @@ export function capture(b: Building, pid: number) {
   notify(old, msg('notice.postTaken', { building }));
 }
 
-export function captureTick(dt: number) {
+/** `ub`: the live units filed once by the network update (KAN-184); else all of G.units */
+export function captureTick(dt: number, ub?: UnitBuckets) {
   for (const b of G.buildings) {
     if (b.dead || b.type !== 'depot') continue;
     if (!takeable(b)) {
@@ -84,7 +86,18 @@ export function captureTick(dt: number) {
     let foe = -1;
     let mixed = false;
     let defended = false;
-    for (const u of G.units) {
+    const us = G.units;
+    const near = ub
+      ? ub.inBox(
+          b.x - CAPTURE_R,
+          b.y - CAPTURE_R,
+          b.x + CAPTURE_R,
+          b.y + CAPTURE_R,
+        )
+      : null;
+    const n = near ? near.length : us.length;
+    for (let k = 0; k < n; k++) {
+      const u = us[near ? near[k] : k];
       if (u.dead) continue;
       if (Math.abs(u.x - b.x) > CAPTURE_R || Math.abs(u.y - b.y) > CAPTURE_R)
         continue;

@@ -8,9 +8,11 @@ import { G } from '../state';
 import { hostile } from './diplomacy';
 import { orderMove } from './movement';
 import { segmentDist } from '../util/geometry';
+import type { UnitBuckets } from './unitBuckets';
 import { logEvent, msg, notify } from '../world/events';
 
-export function sabotageTick(dt: number) {
+/** `ub`: the live units filed once by the network update (KAN-184); else all of G.units */
+export function sabotageTick(dt: number, ub?: UnitBuckets) {
   const seen = new Set();
   for (const l of G.links) {
     if (seen.has(l.key)) continue;
@@ -24,7 +26,7 @@ export function sabotageTick(dt: number) {
       G.sabProg.delete(l.key);
       continue;
     }
-    if ((G.royal.get(l.key) || 0) > G.t || guarded(l)) {
+    if ((G.royal.get(l.key) || 0) > G.t || guarded(l, ub)) {
       G.sabProg.delete(l.key);
       continue;
     }
@@ -33,7 +35,11 @@ export function sabotageTick(dt: number) {
     const bx = l.b.x;
     const by = l.b.y;
     let raider = null;
-    for (const u of G.units) {
+    const us = G.units;
+    const near = ub ? ub.along(ax, ay, bx, by, 1.2) : null;
+    const n = near ? near.length : us.length;
+    for (let k = 0; k < n; k++) {
+      const u = us[near ? near[k] : k];
       if (u.dead || u.type !== 'raid' || !hostile(l.owner, u.owner)) continue;
       if (
         u.x < Math.min(ax, bx) - 1.2 ||
@@ -90,19 +96,23 @@ export function sabotageTick(dt: number) {
 }
 
 /** a builder standing by a road protects it from arson and puts out a fire on it */
-export function guarded(l: Link) {
-  for (const u of G.units) {
+export function guarded(l: Link, ub?: UnitBuckets) {
+  const us = G.units;
+  const near = ub ? ub.along(l.a.x, l.a.y, l.b.x, l.b.y, 1.6) : null;
+  const n = near ? near.length : us.length;
+  for (let k = 0; k < n; k++) {
+    const u = us[near ? near[k] : k];
     if (u.dead || u.type !== 'builder' || u.owner !== l.owner) continue;
     if (segmentDist(u.x, u.y, l.a.x, l.a.y, l.b.x, l.b.y) <= 1.6) return true;
   }
   return false;
 }
 
-export function builderTick() {
+export function builderTick(ub?: UnitBuckets) {
   for (const l of G.links) {
     const until = G.sab.get(l.key) || 0;
     if (until <= G.t) continue;
-    if (guarded(l)) {
+    if (guarded(l, ub)) {
       G.sab.set(l.key, G.t);
       notify(l.owner, msg('notice.fireOut'));
     }
