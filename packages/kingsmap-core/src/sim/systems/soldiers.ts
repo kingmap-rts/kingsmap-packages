@@ -34,7 +34,7 @@ import {
   WIND,
 } from '../config/soldiers';
 import { HEAVY_UNITS, UNITS } from '../config/units';
-import { G } from '../state';
+import { G, matchState } from '../state';
 import { dist, vecLen } from '../util/geometry';
 import { rand } from '../util/rng';
 import {
@@ -44,7 +44,7 @@ import {
   stepOk,
   walkable,
 } from '../world/terrain';
-import { shutAt } from '../world/footprints';
+import { footprintsRev, shutAt } from '../world/footprints';
 import { BODY } from '../config/buildings';
 import { unitsNear } from '../world/unitGrid';
 import { blowBonus, kill, melee, MELEE_PACE } from './combat';
@@ -99,18 +99,103 @@ export function syncUnit(u: Unit) {
  * it faces, or single file along it on a bridge (narrower than a squad).
  */
 export function slotsOf(u: Unit, n: number): [number, number][] {
+  const f = slotsFlat(u, n);
+  const out: [number, number][] = [];
+  for (let i = 0; i < f.length; i += 2) out.push([f[i], f[i + 1]]);
+  return out;
+}
+
+/** a squad's places in its ranks as last worked out, with all they were worked out from */
+interface Slots {
+  x: number;
+  y: number;
+  hx: number;
+  hy: number;
+  n: number;
+  type: string;
+  /** on its way (onLanding is looked at only then) */
+  going: boolean;
+  /** the match, its map's revision (bridges, terrain) and the buildings' footprints' */
+  m: object;
+  mapRev: number;
+  fp: number;
+  /** x0, y0, x1, y1, …: n places */
+  at: Float64Array;
+}
+const slotsCache = new WeakMap<Unit, Slots>();
+
+/**
+ * slotsOf as a flat x0, y0, x1, y1, … (2n numbers), kept per squad while nothing it is worked out
+ * from changed: most squads stand, and their places stay the same tick after tick (KAN-185). The
+ * array is shared: read it, never change it, and do not keep it past the squad's next move.
+ */
+export function slotsFlat(u: Unit, n: number): Float64Array {
+  const going = !!(u.path && u.path.length);
+  const m = matchState;
+  const mapRev = m.mapRev;
+  const fp = footprintsRev();
+  const c = slotsCache.get(u);
+  if (
+    c &&
+    c.x === u.x &&
+    c.y === u.y &&
+    c.hx === u.hx &&
+    c.hy === u.hy &&
+    c.n === n &&
+    c.type === u.type &&
+    c.going === going &&
+    c.m === m &&
+    c.mapRev === mapRev &&
+    c.fp === fp
+  )
+    return c.at;
+  const len = Math.max(1, n) * 2;
+  const at = c && c.at.length === len ? c.at : new Float64Array(len);
+  fillSlots(u, n, going, at);
+  if (c) {
+    c.x = u.x;
+    c.y = u.y;
+    c.hx = u.hx;
+    c.hy = u.hy;
+    c.n = n;
+    c.type = u.type;
+    c.going = going;
+    c.m = m;
+    c.mapRev = mapRev;
+    c.fp = fp;
+    c.at = at;
+  } else {
+    slotsCache.set(u, {
+      x: u.x,
+      y: u.y,
+      hx: u.hx,
+      hy: u.hy,
+      n,
+      type: u.type,
+      going,
+      m,
+      mapRev,
+      fp,
+      at,
+    });
+  }
+  return at;
+}
+
+/** works the places out into `out` (2 * max(1, n) numbers) */
+function fillSlots(u: Unit, n: number, going: boolean, out: Float64Array) {
   const l = vecLen(u.hx, u.hy) || 1;
   const hx = u.hx / l;
   const hy = u.hy / l;
-  const out: [number, number][] = [];
   if (n <= 1) {
-    out.push([u.x, u.y]);
-    return out;
+    out[0] = u.x;
+    out[1] = u.y;
+    return;
   }
   // on its way onto a bridge, the squad falls into single file on the land before the planks
   // (KAN-154): its soldiers walk on one behind the other, nobody climbs on beside the file (one
   // standing at a bridge's end, holding it, keeps its front)
-  const landing = u.path && u.path.length ? onLanding(u.x, u.y, hx, hy) : null;
+  const landing = going ? onLanding(u.x, u.y, hx, hy) : null;
   if (landing || overWater(u.x, u.y)) {
     // on a bridge the file runs along its planks, the way the squad faces (KAN-154): in a fight
     // too, so nobody stands over the water beside them
@@ -124,18 +209,20 @@ export function slotsOf(u: Unit, n: number): [number, number][] {
     }
     for (let i = 0; i < n; i++) {
       const a = ((n - 1) / 2 - i) * FILE_STEP;
-      out.push([u.x + fx * a, u.y + fy * a]);
+      out[i * 2] = u.x + fx * a;
+      out[i * 2 + 1] = u.y + fy * a;
     }
-    return out;
+    return;
   }
   const form = FORM[HEAVY_UNITS.has(u.type) ? 'heavy' : 'light'];
   const row = form[Math.min(n, form.length - 1)];
   for (let i = 0; i < n; i++) {
     // more soldiers than the table knows: the rest stand in the middle
-    const [c, a] = row[i] ?? [0, 0];
-    out.push(ashore(u.x - hy * c + hx * a, u.y + hx * c + hy * a, u.x, u.y));
+    const r = row[i];
+    const c = r ? r[0] : 0;
+    const a = r ? r[1] : 0;
+    ashore(u.x - hy * c + hx * a, u.y + hx * c + hy * a, u.x, u.y, out, i * 2);
   }
-  return out;
 }
 
 /** (x, y) is on the land itself, as clear of the water, the mountains and the planks' sides as a
@@ -153,14 +240,25 @@ function ashore(
   y: number,
   cx: number,
   cy: number,
-): [number, number] {
-  if (firm(x, y)) return [x, y];
+  out: Float64Array,
+  o: number,
+) {
+  if (firm(x, y)) {
+    out[o] = x;
+    out[o + 1] = y;
+    return;
+  }
   for (let k = 9; k >= 1; k--) {
     const px = cx + ((x - cx) * k) / 10;
     const py = cy + ((y - cy) * k) / 10;
-    if (firm(px, py)) return [px, py];
+    if (firm(px, py)) {
+      out[o] = px;
+      out[o + 1] = py;
+      return;
+    }
   }
-  return [cx, cy];
+  out[o] = cx;
+  out[o + 1] = cy;
 }
 
 /**
@@ -475,11 +573,12 @@ const HEADS = 1;
  * The soldiers of u (in single file on a bridge) who may fight, as bits of their places: the HEADS
  * whose places stand nearest the nearest foe squad (the head of the file facing it)
  */
-function headsOf(u: Unit, list: Unit[], spots: [number, number][]) {
+function headsOf(u: Unit, list: Unit[], spots: Float64Array) {
   let fx = 0;
   let fy = 0;
   let fd = Infinity;
-  for (const e of list) {
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
     if (e.dead) continue;
     const d = dist(u.x, u.y, e.x, e.y);
     if (d < fd) {
@@ -492,9 +591,9 @@ function headsOf(u: Unit, list: Unit[], spots: [number, number][]) {
   for (let h = 0; h < HEADS; h++) {
     let best = -1;
     let bd = Infinity;
-    for (let i = 0; i < spots.length; i++) {
+    for (let i = 0; i < spots.length / 2; i++) {
       if (bits & (1 << i)) continue;
-      const d = dist(spots[i][0], spots[i][1], fx, fy);
+      const d = dist(spots[i * 2], spots[i * 2 + 1], fx, fy);
       if (d < bd) {
         bd = d;
         best = i;
@@ -534,13 +633,24 @@ function bladeDamage(u: Unit, t: Unit) {
 
 /** a soldier of unit u found by his number */
 const soldierOf = (u: Unit, k: number) => {
-  for (const s of u.sol!) if (s.k === k) return s;
+  const sol = u.sol!;
+  for (let i = 0; i < sol.length; i++) {
+    const s = sol[i];
+    if (s.k === k) return s;
+  }
   return null;
 };
 
 // scratch, reused every tick
+// (the arrays below are never emptied with `length = 0`, which drops their room: each keeps a
+// count of what it holds this tick and is written over from the start, KAN-185)
 const fighters: Unit[] = [];
-const foesOf = new Map<Unit, Unit[]>();
+let nFighters = 0;
+/** the foes of each fighter (fighters[i]: fighterFoes[i]) and of each unit by its place in G.units
+ * (null: not in a fight); the lists come from a pool kept from tick to tick */
+const fighterFoes: Unit[][] = [];
+const foesAt: (Unit[] | null)[] = [];
+const foePool: Unit[][] = [];
 const struck = new Map<Unit, number>();
 const aimedAt = new Map<number, number>();
 const SEATS_KEY = 64;
@@ -552,6 +662,7 @@ const SPREAD = 0.1;
 /** the steps decided this tick: soldier, then goal x, y, the most he steps and how near is near enough */
 const movers: Soldier[] = [];
 const goals: number[] = [];
+let nMovers = 0;
 const plan = (
   u: Unit,
   s: Soldier,
@@ -560,20 +671,31 @@ const plan = (
   step: number,
   settle = SETTLE,
 ) => {
-  movers.push(s);
-  moverUnits.push(u);
-  goals.push(x, y, step, settle);
+  const i = nMovers++;
+  movers[i] = s;
+  moverUnits[i] = u;
+  goals[i * 4] = x;
+  goals[i * 4 + 1] = y;
+  goals[i * 4 + 2] = step;
+  goals[i * 4 + 3] = settle;
 };
 const moverUnits: Unit[] = [];
 /** every live soldier this tick, where each stood after his own step, and who was put back by fiat */
 const starts: Soldier[] = [];
+let nStarts = 0;
 const stepped: number[] = [];
 const snapped = new Set<Soldier>();
 
 /** every live soldier in a fight this tick, with his unit: bodies push each other apart */
 const bodies: Soldier[] = [];
 const bodyUnit: Unit[] = [];
+let nBodies = 0;
+/** the bodies in each 1-tile cell (pushBodies): [the pass that filed them, body, body, …]. Kept
+ * from pass to pass, never cleared: a list of an older pass counts as empty (KAN-185) */
 const cells = new Map<number, number[]>();
+let cellPass = 0;
+/** the squads already filed (pushBodies) */
+const seen = new Set<Unit>();
 
 /**
  * One tick of soldiers: keep them in step with their units, walk them to their places or to their
@@ -582,56 +704,78 @@ const cells = new Map<number, number[]>();
  */
 export function stepSoldiers(dt: number) {
   const us = G.units;
-  fighters.length = 0;
-  foesOf.clear();
+  nFighters = 0;
+  foesAt.length = us.length;
+  foesAt.fill(null);
   struck.clear();
   aimedAt.clear();
-  for (const u of us) {
+  for (let ui = 0; ui < us.length; ui++) {
+    const u = us[ui];
     if (u.dead) continue;
     reconcile(u);
-    for (const s of u.sol!) if (s.cd > 0) s.cd -= dt;
+    const sol = u.sol!;
+    for (let i = 0; i < sol.length; i++) {
+      const s = sol[i];
+      if (s.cd > 0) s.cd -= dt;
+    }
     if (!fights(u)) continue;
     // the foes its soldiers may cross blades with: its target first, then any foe squad close by
     // (one beside it while it heads elsewhere, or with no foe of its own: its soldiers do not stand
     // idle next to the enemy)
     const t = engagedFoe(u);
-    const list: Unit[] = t ? [t] : [];
-    for (const i of unitsNear(u.x, u.y, 2)) {
+    const list = foePool[nFighters] ?? (foePool[nFighters] = []);
+    let nl = 0;
+    if (t) list[nl++] = t;
+    const near = unitsNear(u.x, u.y, 2);
+    for (let j = 0; j < near.length; j++) {
+      const i = near[j];
       const e = us[i];
       if (e === t || e.dead || e.kind !== 'u' || !hostile(u.owner, e.owner))
         continue;
       if (dist(u.x, u.y, e.x, e.y) > UNITS[u.type].range + ENGAGE) continue;
       if (!openLine(u.x, u.y, e.x, e.y)) continue;
       soldiersOf(e);
-      list.push(e);
+      list[nl++] = e;
     }
-    if (!list.length) continue;
-    fighters.push(u);
-    foesOf.set(u, list);
+    if (!nl) continue;
+    // (cut to what it holds: never to nothing, which would drop its room)
+    list.length = nl;
+    fighters[nFighters] = u;
+    fighterFoes[nFighters] = list;
+    nFighters++;
+    foesAt[ui] = list;
   }
   // every live soldier this tick (blows and the crowd may move each only so far, see below)
-  starts.length = 0;
-  for (const u of us) {
+  nStarts = 0;
+  for (let ui = 0; ui < us.length; ui++) {
+    const u = us[ui];
     if (u.dead) continue;
-    for (const s of u.sol!) starts.push(s);
+    const sol = u.sol!;
+    for (let i = 0; i < sol.length; i++) {
+      const s = sol[i];
+      starts[nStarts++] = s;
+    }
   }
   // every soldier acts on where everyone stood when the tick began (nobody gains by going first):
   // the swings due come down, then each decides where to step and whether to swing, then all step
-  for (const u of us) {
-    if (u.dead || !foesOf.has(u)) continue;
-    for (const s of u.sol!)
+  for (let ui = 0; ui < us.length; ui++) {
+    const u = us[ui];
+    if (u.dead || !foesAt[ui]) continue;
+    const sol = u.sol!;
+    for (let i = 0; i < sol.length; i++) {
+      const s = sol[i];
       if (s.sw >= 0 && G.t + 1e-9 >= s.sw + WIND) land(u, s);
+    }
   }
-  movers.length = 0;
-  moverUnits.length = 0;
-  goals.length = 0;
-  for (const u of us) {
+  nMovers = 0;
+  for (let ui = 0; ui < us.length; ui++) {
+    const u = us[ui];
     if (u.dead) continue;
     const sol = u.sol!;
-    const spots = slotsOf(u, sol.length);
+    const spots = slotsFlat(u, sol.length);
     const step =
       UNITS[u.type].speed * (u.supplied ? 1 : 0.75) * SOLDIER_PACE * dt;
-    const list = foesOf.get(u);
+    const list = foesAt[ui];
     // a squad in single file on a bridge fights with its head alone: the rest wait behind it and
     // step up as the one in front falls (KAN-154)
     const heads =
@@ -640,7 +784,8 @@ export function stepSoldiers(dt: number) {
         : -1;
     for (let i = 0; i < sol.length; i++) {
       const s = sol[i];
-      const [px, py] = spots[i];
+      const px = spots[i * 2];
+      const py = spots[i * 2 + 1];
       if (dist(s.x, s.y, px, py) > SNAP) {
         s.x = px;
         s.y = py;
@@ -670,7 +815,9 @@ export function stepSoldiers(dt: number) {
       for (let j = 0; j < list.length; j++) {
         const e = list[j];
         if (e.dead) continue;
-        for (const f of e.sol!) {
+        const fs = e.sol!;
+        for (let m = 0; m < fs.length; m++) {
+          const f = fs[m];
           if (f.hp <= 0) continue;
           const d = dist(px, py, f.x, f.y);
           if (d > FOE_LOOK) continue;
@@ -700,17 +847,21 @@ export function stepSoldiers(dt: number) {
       let d = dist(s.x, s.y, foe.x, foe.y);
       // his foe is not in reach yet but another is: he strikes that one now
       if (d > REACH + SOLDIER_R - 0.02 && s.cd <= 0) {
-        for (const e of list)
-          if (!e.dead)
-            for (const f of e.sol!) {
-              if (f.hp <= 0) continue;
-              const df = dist(s.x, s.y, f.x, f.y);
-              if (df < d && openLine(s.x, s.y, f.x, f.y)) {
-                d = df;
-                foe = f;
-                fu = e;
-              }
+        for (let j = 0; j < list.length; j++) {
+          const e = list[j];
+          if (e.dead) continue;
+          const fs = e.sol!;
+          for (let m = 0; m < fs.length; m++) {
+            const f = fs[m];
+            if (f.hp <= 0) continue;
+            const df = dist(s.x, s.y, f.x, f.y);
+            if (df < d && openLine(s.x, s.y, f.x, f.y)) {
+              d = df;
+              foe = f;
+              fu = e;
             }
+          }
+        }
         s.fu = fu.id;
         s.fk = foe.k;
       }
@@ -740,7 +891,7 @@ export function stepSoldiers(dt: number) {
       plan(u, s, gx, gy, step, FIGHT_SETTLE);
     }
   }
-  for (let i = 0; i < movers.length; i++) {
+  for (let i = 0; i < nMovers; i++) {
     const s = movers[i];
     let gx = goals[i * 4];
     let gy = goals[i * 4 + 1];
@@ -775,10 +926,12 @@ export function stepSoldiers(dt: number) {
     stepTo(s, gx, gy, goals[i * 4 + 2], goals[i * 4 + 3]);
   }
   // where each stands after his own step: blows and the crowd move him at most PUSH_MAX from there
-  stepped.length = 0;
-  for (const s of starts) stepped.push(s.x, s.y);
+  for (let i = 0; i < nStarts; i++) {
+    stepped[i * 2] = starts[i].x;
+    stepped[i * 2 + 1] = starts[i].y;
+  }
   pushBodies();
-  for (let i = 0; i < starts.length; i++) {
+  for (let i = 0; i < nStarts; i++) {
     const s = starts[i];
     if (snapped.has(s)) continue;
     // the crowd eases him aside, it never throws him
@@ -828,28 +981,37 @@ function land(u: Unit, s: Soldier) {
 
 /** soldiers in fights do not stand inside each other: foes keep BODY_GAP, mates MATE_GAP */
 function pushBodies() {
-  bodies.length = 0;
-  bodyUnit.length = 0;
-  cells.clear();
-  const seen = new Set<Unit>();
+  nBodies = 0;
+  const pass = ++cellPass;
+  seen.clear();
   const add = (u: Unit) => {
     if (seen.has(u) || u.dead) return;
     seen.add(u);
-    for (const s of u.sol!) {
-      const i = bodies.length;
-      bodies.push(s);
-      bodyUnit.push(u);
+    const sol = u.sol!;
+    for (let m = 0; m < sol.length; m++) {
+      const s = sol[m];
+      const i = nBodies++;
+      bodies[i] = s;
+      bodyUnit[i] = u;
       const c = (Math.floor(s.y) + 1) * 4096 + Math.floor(s.x) + 1;
-      let l = cells.get(c);
-      if (!l) cells.set(c, (l = []));
-      l.push(i);
+      const l = cells.get(c);
+      if (!l) cells.set(c, [pass, i]);
+      else if (l[0] !== pass) {
+        // (filed in an older pass: written over, cut to this one, never emptied)
+        l[0] = pass;
+        l[1] = i;
+        l.length = 2;
+      } else l.push(i);
     }
   };
-  for (const u of fighters) {
-    add(u);
-    for (const e of foesOf.get(u)!) add(e);
+  for (let i = 0; i < nFighters; i++) {
+    add(fighters[i]);
+    for (let j = 0; j < fighterFoes[i].length; j++) {
+      const e = fighterFoes[i][j];
+      add(e);
+    }
   }
-  for (let i = 0; i < bodies.length; i++) {
+  for (let i = 0; i < nBodies; i++) {
     const a = bodies[i];
     const ua = bodyUnit[i];
     const cx = Math.floor(a.x) + 1;
@@ -857,8 +1019,9 @@ function pushBodies() {
     for (let oy = -1; oy <= 1; oy++)
       for (let ox = -1; ox <= 1; ox++) {
         const l = cells.get((cy + oy) * 4096 + cx + ox);
-        if (!l) continue;
-        for (const j of l) {
+        if (!l || l[0] !== pass) continue;
+        for (let k = 1; k < l.length; k++) {
+          const j = l[k];
           if (j <= i) continue;
           const b = bodies[j];
           const ub = bodyUnit[j];
