@@ -26,19 +26,8 @@ game.restore(snap); // back to it: the same hash() and the same next ticks; game
 
 The core contains no human-language text. Everything it tells a player — the refusal returned by
 `apply()` / `buildError()` and the notices of `drainNotices()` — is a `GameMessage`
-(`{ key, params? }`, from `kingsmap-protocol`), and the client translates it with i18n.
-
-- keys: `error.<camelCase>` for refused commands and build checks, `notice.<camelCase>` for
-  notices; the same text always has the same key
-- seat params (the client shows the player's name): `player`, `ally`, `by`, `owner`, `target`
-- rule-id params (the client shows the translated name): `building` (`'hq' | 'depot' | SpecType`,
-  i.e. `b.spec ?? b.type`), `site`, `path`, `perk`, `unit`, `res` / `give` / `get`, `signal`
-  (`PingKind`), `say` (`SayKind`)
-- every other param is a plain number (`seconds`, `amount`, `percent`, `count`, `cost`, `max`, …)
-
-The rule tables keep only numbers and icons: the client names units, specs, sites, paths,
-perks, realms (bots have `name: ''`; a human seat keeps its nick), pings (`rules.PING_KINDS`)
-and messages (`rules.SAY_KINDS`) by their ids.
+(`{ key, params? }`), and the client translates it with i18n. Keys and params:
+[docs/systems/messages.md](../../docs/systems/messages.md).
 
 Several games can live in one process (a server checking matches, tests): every `Game` keeps
 its own world, map and random stream.
@@ -53,22 +42,7 @@ its own world, map and random stream.
 
 ## Inside
 
-```
-src/
-  index.ts, game.ts, rules.ts     public API
-  sim/
-    state.ts        the active match (the only mutable module state)
-    update.ts       one tick: every system in a fixed order
-    hash.ts         stateHash()
-    config/         rule tables: map, units, buildings, economy, network, diplomacy, paths, ai
-    world/          types, map generation, new game, entity factories, events
-    systems/        one mechanic per file: network, logistics, combat, movement, squads,
-                    sabotage, capture, diplomacy, market, paths, victory, pathfinding
-    commands/       player intents → systems
-    ai/             bots: bot (main loop), campaign, diplomacy, market, paths
-    modifiers.ts    numbers changed by paths and perks
-    util/           seeded rng, noise, geometry, resource bags
-test/
-  golden.test.ts  4 recorded matches (31 000 ticks, every intent type) must re-simulate to the
-                  same hashes — the guard against accidental simulation changes
-```
+The source tree, where each kind of code goes, and how the systems work: the repo's
+[docs/](../../docs/README.md) — [architecture/core.md](../../docs/architecture/core.md),
+[architecture/gridless-core.md](../../docs/architecture/gridless-core.md),
+[systems/combat.md](../../docs/systems/combat.md).

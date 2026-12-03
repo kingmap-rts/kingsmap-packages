@@ -2,6 +2,9 @@
 
 A **lockstep** simulation: every browser runs it and must end up bit-for-bit identical.
 Anything that changes what `step()` computes is a breaking change for online play.
+How the core is built and how its systems work: the repo's [`docs/`](../../docs/README.md)
+(`architecture/core.md`, `architecture/gridless-core.md`, `systems/combat.md`, `systems/messages.md`).
+A change to a mechanic updates its page there in the same commit.
 
 ## Determinism rules
 
@@ -22,11 +25,9 @@ Anything that changes what `step()` computes is a breaking change for online pla
 The core holds no human-language text (no Cyrillic in `src`, no English UI strings either).
 Refusals and notices are `GameMessage`s built with `msg(key, params)` (`sim/world/events.ts`):
 `error.<camelCase>` for refused commands, `notice.<camelCase>` for notices, the same key for the
-same text everywhere. Params: seats as `player` / `ally` / `by` / `owner` / `target`; rule ids as
-`building` (`b.spec ?? b.type`), `site`, `path`, `perk`, `unit`, `res` / `give` / `get`, `signal`,
-`say`; everything else plain numbers (`seconds`, `amount`, `percent`, `max`, …). Rule tables carry
-numbers and icons only. `Player.name` is the nick of a human seat ('' for bots) and the simulation
-never reads it. A new message needs its uk and en text in the front end's locales.
+same text everywhere. Rule tables carry numbers and icons only; the simulation never reads
+`Player.name`. A new message needs its uk and en text in the front end's locales. Param names and
+the rest: `docs/systems/messages.md`.
 
 ## The golden test
 
@@ -37,17 +38,10 @@ the PR, and bump the **minor** version.
 
 ## Layout
 
-- `docs/combat.md` — how combat works end to end (squads, soldier-level melee, damage, what the
-  front end draws). Keep it in step when combat changes.
-- `sim/config/*` — pure data, typed (`UnitSpec`, `PathSpec`, …). Balance changes go here.
-- `sim/systems/*` — one mechanic per file; functions work on the active match (`G` from
-  `sim/state.ts`). New per-tick work is called from `sim/update.ts`.
-- `sim/commands/apply.ts` — the only entry for player intents; validate inputs there.
-- `sim/ai/*` — bots. They use the same systems and commands as players.
-- `game.ts` — the `Game` object: every public method calls `activate()` first.
-- `color.ts` — `toPixi` / `toCss` / `toRgbChannels` for the `Color` palette of kingsmap-types. The
-  sim never writes a colour literal: fx and realm colours are `Color.X`.
-- `rules.ts` — the explicit read-only facade for UIs. Export from here only what a renderer
-  needs; it is part of the public API.
+Where things go (`sim/config`, `sim/systems`, `sim/commands/apply.ts`, `sim/ai`, `game.ts`,
+`color.ts`, `rules.ts`) and the source tree: `docs/architecture/core.md`. The rules from there:
+
+- `sim/commands/apply.ts` is the only entry for player intents; validate inputs there.
 - World and entity field names are read by renderers and hashed by `sim/hash.ts`: renaming a
   field means updating `hash.ts` without changing what is hashed.
+- Combat: `docs/systems/combat.md` — keep it in step when combat changes.
