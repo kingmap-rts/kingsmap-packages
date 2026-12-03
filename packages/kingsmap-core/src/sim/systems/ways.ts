@@ -61,8 +61,6 @@ export interface Ways {
   inPoly: Map<number, number[]>;
   /** each mesh piece's walk to the nearest road node, tiles (straight from piece to piece; 1e9 none) */
   roadDist: Float64Array;
-  /** each mesh piece's walk to its own nearest road node (1e9 none) */
-  seed: Float64Array;
   /** per lane of a standing bridge: the nodes at its two ends on the ground and how far along the
    * lane each lies (n0, n1, t0, t1) */
   laneNodes: number[];
@@ -182,7 +180,7 @@ function lay(
   return { seg, filed, pts, walk };
 }
 
-function build(prev?: Ways): Ways {
+function build(): Ways {
   const m = navOf(terrainMap);
   const seg: number[] = [];
   // (the (tile, segment) pairs, filed into segFrom / segIds once all are in)
@@ -338,25 +336,7 @@ function build(prev?: Ways): Ways {
     else inPoly.set(poly[i], [i]);
   }
   // every piece's walk to the nearest road node (for the search's estimate)
-  // each piece's walk to its own nearest road node (from its centre), 1e9 none
-  const seed = new Float64Array(m.n).fill(1e9);
-  for (const [p, ids] of inPoly) {
-    let d = 1e9;
-    for (const i of ids)
-      d = Math.min(d, Math.sqrt(sq(x[i] - m.cx[p]) + sq(y[i] - m.cy[p])));
-    seed[p] = d;
-  }
-  // (a road built and none gone, so no piece's own road node is farther than it was: the old
-  // walks stand, and only the pieces brought nearer a road spread their walks again. The walks
-  // are the least that every way to a road gives, so this ends where working them out afresh
-  // would, number for number, KAN-91)
-  let grown = !!prev && prev.m === m;
-  if (grown)
-    for (let p = 0; p < m.n && grown; p++)
-      if (seed[p] > prev!.seed[p]) grown = false;
-  const roadDist = grown
-    ? prev!.roadDist.slice()
-    : new Float64Array(m.n).fill(1e9);
+  const roadDist = new Float64Array(m.n).fill(1e9);
   const hop = hopsOf(m);
   // (a binary heap of pieces by their walk so far: plain arrays, no pair made per step)
   const heap: number[] = [];
@@ -399,8 +379,10 @@ function build(prev?: Ways): Ways {
     heap[i] = lk;
     val[i] = lv;
   };
-  for (const [p] of [...inPoly.entries()].sort((a, b) => a[0] - b[0])) {
-    const d = seed[p];
+  for (const [p, ids] of [...inPoly.entries()].sort((a, b) => a[0] - b[0])) {
+    let d = 1e9;
+    for (const i of ids)
+      d = Math.min(d, Math.sqrt(sq(x[i] - m.cx[p]) + sq(y[i] - m.cy[p])));
     if (d < roadDist[p]) {
       roadDist[p] = d;
       push(p, d);
@@ -435,7 +417,6 @@ function build(prev?: Ways): Ways {
     cost,
     inPoly,
     roadDist,
-    seed,
     laneNodes,
     landNodes,
   };
@@ -472,7 +453,7 @@ export function ways(): Ways {
     w.fp = fp;
     return w;
   }
-  const nw = build(w);
+  const nw = build();
   waysOf.set(matchState, nw);
   return nw;
 }

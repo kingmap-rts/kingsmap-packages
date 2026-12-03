@@ -280,41 +280,6 @@ const roomy = (x: number, y: number) =>
  * start's land to find it out of reach. Worked out again when the footprints or the roads change.
  */
 let compOf: Int32Array | null = null;
-
-/** per mesh: the pieces the terrain alone joins (no buildings, no roads, no bridges), a label each */
-const lands = new WeakMap<NavMesh, Int32Array>();
-function landOf(m: NavMesh): Int32Array {
-  let l = lands.get(m);
-  if (l) return l;
-  l = new Int32Array(m.n).fill(-1);
-  const q: number[] = [];
-  for (let p = 0; p < m.n; p++) {
-    if (l[p] >= 0) continue;
-    l[p] = p;
-    q.length = 0;
-    q.push(p);
-    for (let i = 0; i < q.length; i++) {
-      const a = q[i];
-      for (let k = m.adjAt[a]; k < m.adjAt[a + 1]; k++) {
-        const b = m.adjN[k];
-        if (l[b] < 0) {
-          l[b] = p;
-          q.push(b);
-        }
-      }
-    }
-  }
-  lands.set(m, l);
-  return l;
-}
-
-/** are the nodes `a` and `b` (pieces of the mesh) on one land, as the terrain alone joins it */
-function sameLand(m: NavMesh, a: readonly number[], b: readonly number[]) {
-  const l = landOf(m);
-  for (const i of a)
-    for (const j of b) if (i < m.n && j < m.n && l[i] === l[j]) return true;
-  return false;
-}
 let compMesh: NavMesh | null = null;
 let compWays: Ways | null = null;
 let compRev = -1;
@@ -573,11 +538,8 @@ function search(
   gy = t.py;
   // the goal on other ground: out of reach, found without a search over all the start's land. A
   // capped search gives up; else the way goes to the point of the start's ground nearest the goal
-  // (start and goal on the same land, as the terrain alone joins it, need no table: the table is
-  // worked out again whenever the roads or the buildings change, and is only wanted for a goal over
-  // the water or past a range, KAN-91)
-  const c = sameLand(m, s.ids, t.ids) ? null : comps(m, w);
-  if (c && !s.ids.some(a => t.ids.some(b => c[a] === c[b]))) {
+  const c = comps(m, w);
+  if (!s.ids.some(a => t.ids.some(b => c[a] === c[b]))) {
     if (cap < Infinity || guide < 0) return null;
     const near = nearestOn(m, w, c, s.ids, gx, gy);
     if (!near) return null;
@@ -1262,14 +1224,11 @@ export function guideField(
   const no = fieldNo;
   fieldOf = { m, w };
   let left = 0;
+  const c = comps(m, w);
   for (const [x, y] of need) {
     const a = anchors(m, w, x, y);
     // (a unit on other ground than the target is never reached: not waited for)
-    if (!a) continue;
-    if (!sameLand(m, a.ids, t.ids)) {
-      const c = comps(m, w);
-      if (!a.ids.some(i => t.ids.some(j => c[i] === c[j]))) continue;
-    }
+    if (!a || !a.ids.some(i => t.ids.some(j => c[i] === c[j]))) continue;
     for (const id of a.ids)
       if (fieldNeed[id] !== no) {
         fieldNeed[id] = no;

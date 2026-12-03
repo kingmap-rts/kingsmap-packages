@@ -51,6 +51,5 @@ describe('grain fields keep clear of mountains', () => {
     }
     // the fields are still there
     expect(grain / 150).toBeGreaterThan(100);
-    // (150 maps made, each laying its navmesh while it loads)
-  }, 400_000);
+  });
 });
