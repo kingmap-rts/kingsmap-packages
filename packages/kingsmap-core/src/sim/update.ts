@@ -798,15 +798,17 @@ function separate(started: number) {
       const push = (rr - d) / d / (ga + gb);
       let px = dx * push;
       let py = dy * push;
-      if (
-        !foes &&
-        ((a.path && a.path.length && b.path && b.path.length) ||
-          chasing.has(a.id) ||
-          chasing.has(b.id))
-      ) {
+      const walking =
+        !!(a.path && a.path.length && b.path && b.path.length) &&
+        !holding.has(a.id) &&
+        !holding.has(b.id);
+      if (walking || (!foes && (chasing.has(a.id) || chasing.has(b.id)))) {
         // both are walking, or one runs at a foe: push a little sideways too, so two units
         // meeting head-on step around each other, and an attacker stuck behind its own troops
-        // slips past them to the enemy instead of shoving them from behind
+        // slips past them to the enemy instead of shoving them from behind. Foes walking past
+        // each other too, neither in a fight (raiders on their way to a road, an army sent past
+        // the enemy's): pushed straight apart, each undid the other's step till one found its
+        // way again, two seconds on (KAN-198)
         const rx = px * SIDESTEP_C - py * SIDESTEP_S;
         py = py * SIDESTEP_C + px * SIDESTEP_S;
         px = rx;
