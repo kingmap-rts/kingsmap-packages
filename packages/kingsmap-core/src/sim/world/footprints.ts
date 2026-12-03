@@ -27,6 +27,11 @@ let filedCount = -1;
 let filed = new Map<number, Building[]>();
 /** where each filed building stands in G.buildings: what breaks a tie in buildingAcross */
 let filedOrder = new Map<Building, number>();
+/** what was filed, building by building: G.buildings as it was then, and each one's x, y,
+ * footprint and whether it stood (1) or had fallen (0), four numbers a building */
+const filedAs: Building[] = [];
+let filedLen = 0;
+let filedVals = new Float64Array(64);
 /** counts the times the footprints were filed: what is built from them (the road nodes) is rebuilt
  * when it moves on */
 let rev = 0;
@@ -35,6 +40,35 @@ let filedSig = 0;
 /** the buildings changed (built, specialised, fallen): file their footprints again on the next look */
 export function buildingsChanged() {
   filedFor = null;
+}
+
+/**
+ * Files the footprints again on the next look if any building changed since they were filed in a
+ * way the simulation does not tell (buildingsChanged): moved, resized or felled by hand, as a test
+ * or the scene sandbox does, or swapped for another. A walk over the buildings comparing a few
+ * numbers each (Game calls it on every entry): far cheaper than filing them all again (KAN-181).
+ */
+export function buildingsMovedByHand() {
+  const bs = G?.buildings;
+  if (!bs || filedFor !== bs || filedCount !== bs.length) return;
+  if (filedLen !== bs.length) {
+    filedFor = null;
+    return;
+  }
+  for (let i = 0; i < bs.length; i++) {
+    const b = bs[i];
+    const o = i * 4;
+    if (
+      b !== filedAs[i] ||
+      b.x !== filedVals[o] ||
+      b.y !== filedVals[o + 1] ||
+      footprint(b) !== filedVals[o + 2] ||
+      (b.dead ? 0 : 1) !== filedVals[o + 3]
+    ) {
+      filedFor = null;
+      return;
+    }
+  }
 }
 
 /** the footprints' revision (see rev): equal while they stay the same */
@@ -50,8 +84,16 @@ function index() {
   filedOrder = new Map();
   // what the footprints are (their centres and sizes): the revision moves on only when it changes
   let sig = 0;
+  if (filedVals.length < bs.length * 4)
+    filedVals = new Float64Array(Math.max(bs.length * 8, 64));
+  filedLen = bs.length;
   for (let i = 0; i < bs.length; i++) {
     const b = bs[i];
+    filedAs[i] = b;
+    filedVals[i * 4] = b.x;
+    filedVals[i * 4 + 1] = b.y;
+    filedVals[i * 4 + 2] = footprint(b);
+    filedVals[i * 4 + 3] = b.dead ? 0 : 1;
     if (b.dead) continue;
     filedOrder.set(b, i);
     sig = (Math.imul(sig, 31) + Math.floor(b.x * 64)) | 0;

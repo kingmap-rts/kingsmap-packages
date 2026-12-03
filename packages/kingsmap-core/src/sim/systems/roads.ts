@@ -189,8 +189,15 @@ const cacheOf = (terrain: ArrayLike<number> & object) => {
   return c;
 };
 
+/** counts the times routes were forgotten: a route kept elsewhere is good while it stays the same */
+let forgotten = 0;
+export const roadsRev = () => forgotten;
+
 /** forgets the routes worked out on a terrain (its codes changed: see terrainChanged) */
-export const forgetRoads = (terrain: object) => caches.delete(terrain);
+export const forgetRoads = (terrain: object) => {
+  forgotten++;
+  caches.delete(terrain);
+};
 
 /**
  * The road from a to b (tile centres, in tiles): straight when nothing is in the way, otherwise
