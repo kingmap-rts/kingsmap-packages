@@ -899,12 +899,13 @@ const SKIRTS = 24;
  */
 export function inSight(ax: number, ay: number, bx: number, by: number) {
   if (!openLine(ax, ay, bx, by, 0.05)) return false;
-  const skip = new Set<Building>();
+  // (the buildings passed through a gate: most lines meet none, so made only once one is)
+  let skip: Set<Building> | undefined;
   for (;;) {
     const hit = buildingAcross(ax, ay, bx, by, BODY, skip);
     if (!hit) return true;
     if (!openThrough(ax, ay, bx, by, hit.b)) return false;
-    skip.add(hit.b);
+    (skip ??= new Set<Building>()).add(hit.b);
   }
 }
 

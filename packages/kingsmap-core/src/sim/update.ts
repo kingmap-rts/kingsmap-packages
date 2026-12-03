@@ -524,10 +524,23 @@ export function update(dt: number) {
   }
   separate(started);
   stepSoldiers(dt);
-  for (const s of G.shots) s.t -= dt;
-  G.shots = G.shots.filter(s => s.t > 0);
-  for (const f of G.fx) f.t += dt;
-  G.fx = G.fx.filter(f => f.t < f.dur);
+  // (the spent ones dropped in place: no new arrays every tick, KAN-181)
+  const shots = G.shots;
+  let n = 0;
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    s.t -= dt;
+    if (s.t > 0) shots[n++] = s;
+  }
+  shots.length = n;
+  const fx = G.fx;
+  n = 0;
+  for (let i = 0; i < fx.length; i++) {
+    const f = fx[i];
+    f.t += dt;
+    if (f.t < f.dur) fx[n++] = f;
+  }
+  fx.length = n;
   for (const p of G.players) {
     if (!p.bot || !p.alive) continue;
     p.ai.next -= dt;

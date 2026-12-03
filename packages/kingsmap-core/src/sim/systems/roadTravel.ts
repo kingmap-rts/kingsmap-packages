@@ -7,7 +7,7 @@
 import type { Building, Convoy, Link } from '../world/types';
 import { G, terrainMap } from '../state';
 import { dist, segmentDist } from '../util/geometry';
-import { roadRoute, type RoadPt } from './roads';
+import { roadRoute, roadsRev, type RoadPt } from './roads';
 
 /** the length of a route, tiles */
 export function routeLength(pts: readonly RoadPt[]): number {
@@ -17,9 +17,48 @@ export function routeLength(pts: readonly RoadPt[]): number {
   return s;
 }
 
-/** the route of a link from its post a to its post b, the way the map draws the road */
-export const linkRoute = (l: Link): RoadPt[] =>
-  roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
+/** a link's route as last looked up, with what it was looked up from */
+interface KeptRoute {
+  terrain: object;
+  rev: number;
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  route: RoadPt[];
+}
+const routeOfLink = new WeakMap<Link, KeptRoute>();
+
+/**
+ * The route of a link from its post a to its post b, the way the map draws the road: kept on the
+ * link while the terrain, its posts and the routes worked out on it stay the same (roadRoute would
+ * give the very same array: every caravan asks for it every tick, KAN-181)
+ */
+export function linkRoute(l: Link): RoadPt[] {
+  const k = routeOfLink.get(l);
+  const rev = roadsRev();
+  if (
+    k &&
+    k.terrain === terrainMap &&
+    k.rev === rev &&
+    k.ax === l.a.x &&
+    k.ay === l.a.y &&
+    k.bx === l.b.x &&
+    k.by === l.b.y
+  )
+    return k.route;
+  const route = roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
+  routeOfLink.set(l, {
+    terrain: terrainMap,
+    rev,
+    ax: l.a.x,
+    ay: l.a.y,
+    bx: l.b.x,
+    by: l.b.y,
+    route,
+  });
+  return route;
+}
 
 /** the routes turned round (from b to a), per route: never changed, like the routes themselves */
 const reversed = new WeakMap<RoadPt[], RoadPt[]>();
