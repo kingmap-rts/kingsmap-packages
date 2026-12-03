@@ -11,7 +11,7 @@ import { createGame, rules, type Game } from '../src/index';
 import type { Building, Link, Unit } from '../src/sim/world/types';
 import { Terrain } from '../src/sim/config/map';
 import { addBuilding, addConvoy, addUnit } from '../src/sim/world/entities';
-import { FOOTPRINT } from '../src/sim/config/buildings';
+import { BODY, FOOTPRINT } from '../src/sim/config/buildings';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { findPath } from '../src/sim/systems/pathfinding';
 import { bridgeLanes } from '../src/sim/systems/roads';
@@ -832,4 +832,162 @@ describe('bridges of generated maps can be walked from both ends (KAN-166)', () 
         // (an inland sea may need no bridge at all)
         if (map !== MapKind.Inland) expect(bridges).toBeGreaterThan(0);
       });
+});
+
+describe('every squad of a group sent over a bridge gets onto it (KAN-218)', () => {
+  it('from anywhere pressed against the post at its end, a way over it', () => {
+    // (a body a hair inside the room a portal by the post needs: the mesh by the shore is cut fine
+    // there, and a piece wholly inside that band joined nothing, so no way was found at all)
+    const c = crossing({ dx: 1, dy: 1, width: 6 });
+    const { to } = ends(c, 5, 5);
+    let tried = 0;
+    const lost: string[] = [];
+    for (const r of [0.01, 0.03, 0.05, 0.08]) {
+      const R = FOOTPRINT.depot + BODY + r;
+      for (let k = 0; k < 144; k++) {
+        const x = c.b.x + Math.cos((k * Math.PI) / 72) * R;
+        const y = c.b.y + Math.sin((k * Math.PI) / 72) * R;
+        if (!walkable(x, y)) continue;
+        tried++;
+        const p = findPath(x, y, to[0], to[1]);
+        const end = p && p[p.length - 1];
+        if (!end || Math.hypot(end[0] - to[0], end[1] - to[1]) > 1e-9)
+          lost.push(`${x.toFixed(3)},${y.toFixed(3)}: ${JSON.stringify(p)}`);
+      }
+    }
+    expect(tried).toBeGreaterThan(100);
+    expect(lost.slice(0, 3), `${lost.length} starts with no way over`).toEqual(
+      [],
+    );
+  });
+
+  it('a group from the far bank, its flank pushed against the post: all four get over', () => {
+    // (the case found: the flank squad was jostled a hair inside the post's portals' room at the
+    // planks' end and stood there for good)
+    const c = crossing({ dx: 1, dy: 1, width: 6 });
+    const ang = (5 * Math.PI) / 6;
+    const s = dryNear(
+      c.b.x + Math.cos(ang) * 1.6,
+      c.b.y + Math.sin(ang) * 1.6,
+      true,
+    );
+    const from = dryNear(c.b.x + c.ux * 5, c.b.y + c.uy * 5);
+    const to = dryNear(c.a.x - c.ux * 5, c.a.y - c.uy * 5);
+    const [px, py] = [-c.uy, c.ux];
+    const us = [
+      squad(0, s[0], s[1], 5),
+      squad(0, from[0] + px * 2, from[1] + py * 2, 5),
+      squad(0, from[0] - px * 2, from[1] - py * 2, 5),
+      squad(0, from[0], from[1], 5),
+    ];
+    c.game.apply(0, {
+      t: 'move',
+      ids: us.map(u => u.id),
+      x: to[0],
+      y: to[1],
+      mode: 'move',
+    });
+    const r = watch(c.game, c.lanes, 60, us, arrived(us, to[0], to[1], 4));
+    expect(r.t, 'all four got over').toBeLessThan(60);
+  });
+
+  it('archipelago, seed 3: a group with a squad right by the planks crosses every bridge', () => {
+    // (the case found: a squad by a bridge's land end, the planks' first point straight ahead; on
+    // that line the shore's room ends a hair before the planks' strip begins, every step of its pace
+    // landed in the gap and was refused, and every search again gave the same way: it never stepped
+    // onto the bridge)
+    const game = createGame({
+      seed: 3,
+      headless: true,
+      humans: {},
+      map: MapKind.Archipelago,
+    });
+    const bridged = () =>
+      G.links.filter(
+        l => bridgeLanes(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y).length > 0,
+      );
+    for (let i = 0; i < 4000 && (i < 1500 || bridged().length < 3); i++)
+      game.step();
+    let runs = 0;
+    const stuck: string[] = [];
+    for (const l of bridged().slice(0, 8))
+      for (const L of lanesOf(l))
+        for (const dir of [1, -1]) {
+          const [ex, ey] = dir > 0 ? [L.x0, L.y0] : [L.x1, L.y1];
+          const [fx, fy] = dir > 0 ? [L.x1, L.y1] : [L.x0, L.y0];
+          const ux = dir * L.ux;
+          const uy = dir * L.uy;
+          let to: [number, number];
+          let back: [number, number];
+          try {
+            to = dryNear(fx + ux * 4, fy + uy * 4, true);
+            back = dryNear(ex - ux * 5, ey - uy * 5, true);
+          } catch {
+            continue;
+          }
+          for (const k of [3, 4, 5, 6]) {
+            const a = (k * Math.PI) / 4;
+            let s: [number, number];
+            try {
+              s = dryNear(
+                ex - ux * 0.8 + Math.cos(a) * 1.6,
+                ey - uy * 0.8 + Math.sin(a) * 1.6,
+                true,
+              );
+            } catch {
+              continue;
+            }
+            // (only where there is a way over the bridge from both starts)
+            const reach = (x: number, y: number) => {
+              const p = findPath(x, y, to[0], to[1]);
+              const e = p && p[p.length - 1];
+              return !!e && Math.hypot(e[0] - to[0], e[1] - to[1]) < 1e-9;
+            };
+            if (!reach(back[0], back[1]) || !reach(s[0], s[1])) continue;
+            const snap = game.snapshot();
+            G.players[l.owner].bot = false;
+            const us = [
+              squad(l.owner, s[0], s[1], 5),
+              squad(l.owner, back[0], back[1], 5),
+            ];
+            for (const sg of [1, -1])
+              try {
+                const q = dryNear(
+                  back[0] - uy * 1.6 * sg,
+                  back[1] + ux * 1.6 * sg,
+                  true,
+                );
+                us.push(squad(l.owner, q[0], q[1], 5));
+              } catch {
+                // (no room beside: a smaller group)
+              }
+            game.apply(l.owner, {
+              t: 'move',
+              ids: us.map(u => u.id),
+              x: to[0],
+              y: to[1],
+              mode: 'move',
+            });
+            runs++;
+            for (let t = 0; t < 700; t++) {
+              for (const u of us) u.supplied = true;
+              game.step();
+              if (
+                us.every(
+                  u => u.dead || Math.hypot(u.x - to[0], u.y - to[1]) < 5,
+                )
+              )
+                break;
+            }
+            for (const u of us)
+              if (!u.dead && Math.hypot(u.x - to[0], u.y - to[1]) >= 5)
+                stuck.push(
+                  `over ${l.a.x.toFixed(1)},${l.a.y.toFixed(1)}–${l.b.x.toFixed(1)},${l.b.y.toFixed(1)}: unit ${u.id} at ${u.x.toFixed(2)},${u.y.toFixed(2)}`,
+                );
+            game.restore(snap);
+          }
+        }
+    expect(runs).toBeGreaterThan(10);
+    expect(stuck).toEqual([]);
+  }, 120000);
 });

@@ -66,7 +66,7 @@ export function moveToward(
   } else {
     // along the planks on a bridge, along the shore on the land, round a building's footprint
     const t = alongEdge(e.x, e.y);
-    if (!t) return false;
+    if (!t) return shortStep(e, ux, uy, st, d);
     let s = (ux * t[0] + uy * t[1]) * st;
     // round a building's footprint at full pace, the way it leans (on its left when head on): its
     // path may have been laid before the building stood there
@@ -86,7 +86,7 @@ export function moveToward(
     } else {
       // shut inside a footprint, heading in: straight out of it first
       const b = buildingAt(e.x, e.y, BODY);
-      if (!b) return false;
+      if (!b) return shortStep(e, ux, uy, st, d);
       const out = awayFromEdge(e.x, e.y);
       if (!out) return false;
       const ox = e.x + out[0] * st;
@@ -99,6 +99,33 @@ export function moveToward(
   unitMoved(e);
   e.mv = 1;
   return st >= d;
+}
+
+/** a step cut short (shortStep) is this share of the one refused, then of that, … this many times */
+const SHORTER = 0.5;
+const SHORTER_TRIES = 2;
+
+/**
+ * A step refused and no edge to slide along (KAN-218): a shorter one straight on. The land a body
+ * stands on and a bridge's planks may leave a hair's gap between them by the planks' land end (the
+ * shore's room ends a little before the strip begins); a squad whose every step landed in it never
+ * got onto the bridge, and every search again gave it the same way. Half the step (then a quarter)
+ * stays on the land short of the gap, and the next one clears it. True when it reached the point.
+ */
+function shortStep(e: Unit, ux: number, uy: number, st: number, d: number) {
+  let s = st;
+  for (let i = 0; i < SHORTER_TRIES; i++) {
+    s *= SHORTER;
+    const nx = e.x + ux * s;
+    const ny = e.y + uy * s;
+    if (!walkable(nx, ny)) continue;
+    e.x = nx;
+    e.y = ny;
+    unitMoved(e);
+    e.mv = 1;
+    return s >= d;
+  }
+  return false;
 }
 
 /**

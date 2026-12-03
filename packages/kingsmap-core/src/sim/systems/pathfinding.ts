@@ -490,6 +490,67 @@ function anchors(
   return { ids: [near.id], cost: [0], px: near.x, py: near.y };
 }
 
+/** a start by a building looks this far round it for the goal's ground (outOfPocket), tiles, over
+ * at most POCKET pieces */
+const POCKET_R = 1;
+const POCKET = 32;
+
+type Anchor = ReturnType<typeof anchors>;
+
+/**
+ * A start in a pocket by a building (KAN-218): a body may stand a hair inside the room a portal by a
+ * post needs (PORTAL_MARGIN past its footprint and a body), jostled there by its mates at a bridge's
+ * end. The mesh by a shore is cut fine, and a piece wholly inside that band, every portal of it shut,
+ * hangs together with nothing (or only with more of the band): every search from it found the goal
+ * on other ground and the squad stood there for good. Such a start joins the graph at the nearest
+ * piece round it on the goal's ground (within POCKET_R, across the shut portals: the body stands a
+ * hair from it), and the way starts at that piece's point nearest to it. Any other
+ * start (on a road node or the planks, not by a building, on the goal's ground already, or with none
+ * of it near) as it was.
+ */
+function outOfPocket(
+  m: NavMesh,
+  w: Ways,
+  s: Anchor,
+  t: Anchor,
+  x: number,
+  y: number,
+): Anchor {
+  if (!s || !t || s.ids.some(id => id >= m.n)) return s;
+  if (!buildingAt(x, y, BODY + PORTAL_MARGIN + POCKET_R)) return s;
+  const c = comps(m, w);
+  const goal = new Set(t.ids.map(id => c[id]));
+  if (s.ids.some(id => goal.has(c[id]))) return s;
+  // the pieces round the start, found in the mesh's own order (the same on every client); of those
+  // on the goal's ground the nearest (ties to the first found)
+  const seen = new Set<number>(s.ids);
+  const q = [...s.ids];
+  let best = -1;
+  let bd = Infinity;
+  let bx = x;
+  let by = y;
+  for (let i = 0; i < q.length; i++) {
+    const p = q[i];
+    for (let k = m.adjAt[p]; k < m.adjAt[p + 1]; k++) {
+      const j = m.adjN[k];
+      if (seen.has(j) || seen.size >= POCKET) continue;
+      const [nx, ny] = nearestIn(m.poly[j], x, y);
+      const d = sq(nx - x) + sq(ny - y);
+      if (d > POCKET_R * POCKET_R) continue;
+      seen.add(j);
+      q.push(j);
+      if (goal.has(c[j]) && d < bd) {
+        bd = d;
+        best = j;
+        bx = nx;
+        by = ny;
+      }
+    }
+  }
+  if (best < 0) return s;
+  return { ids: [best], cost: [0], px: bx, py: by };
+}
+
 /**
  * A lower bound of the cost from a node to the goal `d` away (straight) with roads about: a way off
  * the roads costs at least d; a way by road walks at least `from` to its first road node and `to`
@@ -534,8 +595,8 @@ function search(
   const w = ways();
   const total = m.n + w.x.length;
   room(total);
-  const s = anchors(m, w, sx, sy);
   const t = anchors(m, w, gx, gy);
+  const s = outOfPocket(m, w, anchors(m, w, sx, sy), t, sx, sy);
   if (!s || !t) return null;
   gx = t.px;
   gy = t.py;
