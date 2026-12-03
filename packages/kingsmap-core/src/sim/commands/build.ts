@@ -36,7 +36,7 @@ import { dist, inBounds } from '../util/geometry';
 import { rand } from '../util/rng';
 import { addBuilding, addUnit, canHire, isDepot } from '../world/entities';
 import { logEvent, msg } from '../world/events';
-import { clearAt, onLand } from '../world/terrain';
+import { clearAt, dry, onLand } from '../world/terrain';
 import {
   buildingAt,
   buildingsChanged,
@@ -70,9 +70,13 @@ export function buildCheck(
 ): GameMessage | null {
   if (!inBounds(x, y)) return msg('error.offMap');
   // on the land, by a shore or a range but not on them (KAN-169: no tiles; KAN-216: the centre
-  // POST_CLEAR from the edge, not the whole footprint, which kept posts far off the coast)
+  // POST_CLEAR from the edge, not the whole footprint, which kept posts far off the coast), and a
+  // post's centre on a dry tile too: the smooth coast may run past a tile coded water, and a post
+  // there would stand in the water the map paints from the tiles (KAN-213)
   const fp = type === 'hq' ? FOOTPRINT.hq : FOOTPRINT.depot;
   if (clearAt(x, y) < (type === 'hq' ? fp : POST_CLEAR))
+    return msg('error.notBuildable');
+  if (type !== 'hq' && !dry(Math.floor(x), Math.floor(y)))
     return msg('error.notBuildable');
   // clear of the other buildings' footprints, with room to pass between
   if (buildingAt(x, y, fp + BUILD_GAP)) return msg('error.tileTaken');

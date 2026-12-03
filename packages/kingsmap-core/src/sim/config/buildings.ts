@@ -94,7 +94,8 @@ export const CLEARING = 0.9;
 /**
  * a new post's centre keeps this far from the water, the mountains and the map's edge, tiles: it
  * stands right by a shore or a range, only not on them (its footprint may reach over the edge; the
- * whole footprint, FOOTPRINT.depot, shut out the land beside them, KAN-216)
+ * whole footprint, FOOTPRINT.depot, shut out the land beside them, KAN-216); the tile under its
+ * centre must be dry land as well (KAN-213: the smooth coast may run past a tile coded water)
  */
 export const POST_CLEAR = 0.4;
 
