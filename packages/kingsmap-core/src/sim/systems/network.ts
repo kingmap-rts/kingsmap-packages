@@ -1,6 +1,6 @@
 /** Road network: links between posts, cut roads, territory, population capacity and supply. */
 import type { PreviewRoad, RoadPreview } from '@kingmap-rts/kingsmap-types';
-import type { Building, Player } from '../world/types';
+import type { Building, Player, Unit } from '../world/types';
 import { SITE_TYPES } from '../config/buildings';
 import {
   RESOURCES,
@@ -377,8 +377,41 @@ export function claimGain(seat: number, x: number, y: number) {
 /** the land measured at the last recompute (computeTerritory) */
 let measured: Measured | null = null;
 
+/**
+ * What the land was last measured from, per world (KAN-90): the claims, the clearings and the map's
+ * cells. Measured again from the very same, the land, the yields and the sites' owners come out as
+ * they already stand in the world, so nothing is done. A world (a restored snapshot is a new one)
+ * is measured in full the first time.
+ */
+interface Laid {
+  claims: number[];
+  clearings: number[];
+  kinds: object;
+  measured: Measured;
+}
+const laidFor = new WeakMap<object, Laid>();
+
+const same = (a: readonly number[], b: readonly number[]) => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
 export function computeTerritory() {
-  G.claims = makeClaims();
+  const claims = makeClaims();
+  const was = laidFor.get(G);
+  if (
+    was &&
+    was.kinds === landCells() &&
+    same(was.claims, claims) &&
+    same(was.clearings, G.clearings) &&
+    same(G.claims, claims)
+  ) {
+    G.terrV = (G.terrV || 0) + 1; // render hint, not part of the simulated state
+    measured = was.measured;
+    return measured;
+  }
+  G.claims = claims;
   for (const b of G.buildings) {
     if (!b.dead && isDepot(b)) for (const k of RESOURCES) b.yld[k] = 0;
   }
@@ -417,7 +450,33 @@ export function computeTerritory() {
       logEvent('site', st.owner, { s: st.type, v: prev });
   }
   G.terrV = (G.terrV || 0) + 1; // render hint, not part of the simulated state
+  laidFor.set(G, {
+    claims: claims.slice(),
+    clearings: G.clearings.slice(),
+    kinds: landCells(),
+    measured,
+  });
   return measured;
+}
+
+/**
+ * Per world, the roads' answers to roadLandCut (by link key and owner) for the claims `c` and the
+ * seats' hostility they were found under (KAN-90): the same claims and the same foes give the same
+ * answer, and each is a walk along the road every quarter tile
+ */
+const cutsFor = new WeakMap<
+  object,
+  { claims: number[]; foes: string; by: Map<string, number> }
+>();
+function landCuts(c: readonly number[]): Map<string, number> {
+  let foes = '';
+  for (let a = 0; a < SEATS; a++)
+    for (let b = 0; b < SEATS; b++) foes += hostile(a, b) ? '1' : '0';
+  const was = cutsFor.get(G);
+  if (was && was.foes === foes && same(was.claims, c)) return was.by;
+  const by = new Map<string, number>();
+  cutsFor.set(G, { claims: c.slice(), foes, by });
+  return by;
 }
 
 /** the first hostile seat of `owner` whose claims hold a point of the route, or -1 */
@@ -669,10 +728,17 @@ export function recomputeNetwork() {
   for (const ds of deps) for (const b of ds) if (b.linked) linked0.add(b.id);
   const landBy = new Array(SEATS).fill(-1);
   let anyCut = false;
+  const cuts = landCuts(claims0);
   for (let i = 0; i < G.links.length; i++) {
     const l = G.links[i];
     if (l.blocked || guarded[i]) continue;
-    const by = roadLandCut(l.a, l.b, l.owner, claims0);
+    // (by where its ends stand: a post moved by hand, as the sandbox does, gets its road again)
+    const ck = l.a.x + ',' + l.a.y + ',' + l.b.x + ',' + l.b.y + '|' + l.owner;
+    let by = cuts.get(ck);
+    if (by === undefined) {
+      by = roadLandCut(l.a, l.b, l.owner, claims0);
+      cuts.set(ck, by);
+    }
     if (by < 0) continue;
     l.blocked = true;
     anyCut = true;
@@ -710,18 +776,40 @@ export function recomputeNetwork() {
     p.cap = 10 + 0.13 * m.cells[p.id];
     p.labor = Math.max(4, lb[p.id]);
   }
-  // supply
+  // supply (each seat's posts that feed its troops and its wagons with food, listed once, in the
+  // order they were looked at one by one before: the same post or wagon is found first, KAN-90)
+  const feeds: { b: Building; R: number }[][] = [];
+  const wagons: Unit[][] = [];
+  for (let pid = 0; pid < SEATS; pid++) {
+    feeds.push([]);
+    wagons.push([]);
+  }
+  const fed = new Uint8Array(SEATS);
+  for (const w of G.units)
+    if (
+      !w.dead &&
+      w.type === 'wagon' &&
+      w.cargo &&
+      w.cargo.food >= 0.5 &&
+      w.owner >= 0 &&
+      w.owner < SEATS
+    )
+      wagons[w.owner].push(w);
   for (const u of G.units) {
     if (u.dead) continue;
     const p = G.players[u.owner];
     let s = false;
     if (p.res.food > 0.01) {
-      for (const b of supplyDeps(u.owner, deps)) {
-        if (!b.linked || b.dead) continue;
-        const R =
-          (b.type === 'hq' ? HQ_RADIUS : claimRadius(b)) +
-          2 +
-          (hasPerk(G.players[u.owner], 'reach') ? 3 : 0);
+      if (!fed[u.owner]) {
+        fed[u.owner] = 1;
+        const reach = hasPerk(p, 'reach') ? 3 : 0;
+        for (const b of supplyDeps(u.owner, deps)) {
+          if (!b.linked || b.dead) continue;
+          const R = (b.type === 'hq' ? HQ_RADIUS : claimRadius(b)) + 2 + reach;
+          feeds[u.owner].push({ b, R });
+        }
+      }
+      for (const { b, R } of feeds[u.owner])
         if (
           Math.abs(b.x - u.x) <= R &&
           Math.abs(b.y - u.y) <= R &&
@@ -730,19 +818,10 @@ export function recomputeNetwork() {
           s = true;
           break;
         }
-      }
     }
     u.supBy = 0;
-    if (!s) {
-      for (const w of G.units) {
-        if (
-          w.dead ||
-          w.type !== 'wagon' ||
-          w.owner !== u.owner ||
-          !w.cargo ||
-          w.cargo.food < 0.5
-        )
-          continue;
+    if (!s)
+      for (const w of wagons[u.owner]) {
         if (Math.abs(w.x - u.x) > WAGON_R || Math.abs(w.y - u.y) > WAGON_R)
           continue;
         if (dist(w.x, w.y, u.x, u.y) <= WAGON_R) {
@@ -751,7 +830,6 @@ export function recomputeNetwork() {
           break;
         }
       }
-    }
     u.supplied = s;
   }
   updateBridges();
