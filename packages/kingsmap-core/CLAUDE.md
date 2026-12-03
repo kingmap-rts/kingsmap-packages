@@ -16,6 +16,11 @@ Anything that changes what `step()` computes is a breaking change for online pla
 - Do not reorder systems in `sim/update.ts` or calls inside a system, and do not change the
   order of `rand()` calls: that changes every match from that point on.
 - Visual-only data (`world.fx`, `world.shots`, `terrV`, `ang`) must never be read by the sim.
+- Match state never lives in module variables: several matches share a process. What lasts from
+  tick to tick goes in the `Match` / `World`, or in a table keyed by the match's objects that
+  `sim/save.ts` saves. A module variable is only a pure cache keyed by the objects it came from (not
+  by a revision number alone) or scratch filled and read within one call. Details and the audit:
+  `docs/architecture/match-state.md`; check: `test/two-games.test.ts`.
 
 ## No text
 
