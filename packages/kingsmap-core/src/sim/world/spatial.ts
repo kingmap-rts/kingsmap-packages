@@ -36,13 +36,21 @@ export interface PointIndex {
 /**
  * The flat grid: square cells of `cell` tiles over gw × gh cells (a point beyond the edge counts in
  * the edge cell). Filing is a counting sort: points per cell, prefix sums, then the ids into one
- * flat array, ascending within each cell (cellStart[c] .. cellStart[c + 1]).
+ * flat array, ascending within each cell (cellStart[c] .. cellEnd[c]). Only the cells that hold
+ * points are counted and summed (a mark per filing tells them apart), so filing costs as many steps
+ * as there are points, not cells: a duel on a map of 10 000 tiles files its 10 soldiers in 10.
  */
 export class CountingGrid implements PointIndex {
   readonly kind = 'grid' as const;
+  /** where each cell's ids begin and end in cellEntries (only for cells marked with this filing) */
   readonly cellStart: Int32Array;
+  readonly cellEnd: Int32Array;
+  readonly cellMark: Int32Array;
+  mark = 0;
   cellEntries = new Int32Array(64);
   private cellOf = new Int32Array(64);
+  /** the cells that hold points, in the order first met */
+  private touched = new Int32Array(64);
   private xs: Float64Array = new Float64Array(0);
   private ys: Float64Array = new Float64Array(0);
   /** heads and ends of the runs a query merges */
@@ -58,7 +66,9 @@ export class CountingGrid implements PointIndex {
     readonly gh: number,
     readonly off = 0,
   ) {
-    this.cellStart = new Int32Array(gw * gh + 1);
+    this.cellStart = new Int32Array(gw * gh);
+    this.cellEnd = new Int32Array(gw * gh);
+    this.cellMark = new Int32Array(gw * gh);
   }
 
   cx(x: number) {
@@ -78,23 +88,40 @@ export class CountingGrid implements PointIndex {
       const cap = Math.max(n, this.cellEntries.length * 2);
       this.cellEntries = new Int32Array(cap);
       this.cellOf = new Int32Array(cap);
+      this.touched = new Int32Array(cap);
     }
+    // (a new mark empties every cell at once: no pass over all of them, a small filing stays cheap)
+    if (++this.mark > 0x3fffffff) {
+      this.cellMark.fill(0);
+      this.mark = 1;
+    }
+    const mark = this.mark;
+    const cellMark = this.cellMark;
     const start = this.cellStart;
+    const end = this.cellEnd;
     const of = this.cellOf;
+    const touched = this.touched;
     const entries = this.cellEntries;
-    start.fill(0);
+    // counts per cell
+    let t = 0;
     for (let i = 0; i < n; i++) {
       const c = this.cy(ys[i]) * this.gw + this.cx(xs[i]);
       of[i] = c;
-      start[c]++;
+      if (cellMark[c] !== mark) {
+        cellMark[c] = mark;
+        end[c] = 0;
+        touched[t++] = c;
+      }
+      end[c]++;
     }
-    // prefix sums: start[c] = where cell c ends
+    // prefix sums over the cells that hold points: end[c] = where cell c ends
     let sum = 0;
-    for (let c = 0; c < start.length - 1; c++) {
-      sum += start[c];
+    for (let k = 0; k < t; k++) {
+      const c = touched[k];
+      sum += end[c];
+      end[c] = sum;
       start[c] = sum;
     }
-    start[start.length - 1] = n;
     // from the last id down, each into the end of its cell: ascending within a cell, and start[c]
     // ends up where cell c begins
     for (let i = n - 1; i >= 0; i--) entries[--start[of[i]]] = i;
@@ -120,6 +147,9 @@ export class CountingGrid implements PointIndex {
       (x1 === Infinity || (cx1 < gw - 1 && x1 === (cx1 + 1 - off) * cell)) &&
       (y1 === Infinity || (cy1 < gh - 1 && y1 === (cy1 + 1 - off) * cell));
     const start = this.cellStart;
+    const end = this.cellEnd;
+    const cellMark = this.cellMark;
+    const mark = this.mark;
     const entries = this.cellEntries;
     const xs = this.xs;
     const ys = this.ys;
@@ -127,9 +157,9 @@ export class CountingGrid implements PointIndex {
     for (let cy = cy0; cy <= cy1; cy++)
       for (let cx = cx0; cx <= cx1; cx++) {
         const c = cy * gw + cx;
+        if (cellMark[c] !== mark) continue;
         const a = start[c];
-        const b = start[c + 1];
-        if (a === b) continue;
+        const b = end[c];
         if (k === this.heads.length) this.grow();
         this.heads[k] = a;
         this.ends[k] = b;
@@ -316,6 +346,9 @@ export class TileIndex {
     if (g && plain) {
       // the flat grid: the cells' runs one after another
       const start = g.cellStart;
+      const end = g.cellEnd;
+      const cellMark = g.cellMark;
+      const mark = g.mark;
       const entries = g.cellEntries;
       const off = this.off;
       for (let oy = -1; oy <= 1; oy++) {
@@ -325,7 +358,8 @@ export class TileIndex {
           const cx = tx + ox + off;
           if (cx < 0 || cx >= g.gw) continue;
           const c = cy * g.gw + cx;
-          for (let j = start[c]; j < start[c + 1]; j++)
+          if (cellMark[c] !== mark) continue;
+          for (let j = start[c]; j < end[c]; j++)
             out[m++] = ids ? ids[entries[j]] : entries[j];
         }
       }
@@ -378,7 +412,8 @@ export class TileIndex {
       const cy = b + this.off;
       if (cx < 0 || cy < 0 || cx >= g.gw || cy >= g.gh) return m;
       const c = cy * g.gw + cx;
-      for (let j = g.cellStart[c]; j < g.cellStart[c + 1]; j++)
+      if (g.cellMark[c] !== g.mark) return m;
+      for (let j = g.cellStart[c]; j < g.cellEnd[c]; j++)
         out[m++] = ids ? ids[g.cellEntries[j]] : g.cellEntries[j];
       return m;
     }
