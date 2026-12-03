@@ -24,7 +24,7 @@ import {
 import { openLine } from '../world/terrain';
 import { BODY } from '../config/buildings';
 import { footprintsRev, shutAt } from '../world/footprints';
-import { bridgeStands, laneGeometry, onStrip } from './bridges';
+import { laneGeometry, onStrip } from './bridges';
 import { roadRoute } from './roads';
 
 /** a point this close to a standing road's middle line is on the road, tiles */
@@ -63,6 +63,8 @@ export interface Ways {
   roadDist: Float64Array;
   /** each mesh piece's walk to its own nearest road node (1e9 none) */
   seed: Float64Array;
+  /** the piece each piece's walk came from (itself at its own road node, -1 none) */
+  roadFrom: Int32Array;
   /** per lane of a standing bridge: the nodes at its two ends on the ground and how far along the
    * lane each lies (n0, n1, t0, t1) */
   laneNodes: number[];
@@ -114,6 +116,22 @@ interface Laid {
   pts: number[];
   /** walkable all along from each point to the next (1) */
   walk: Uint8Array;
+  /** the mesh piece each point stands in (-1 none) */
+  at: Int32Array;
+}
+
+/** the piece an off-mesh road node at a place joins (-1 none), per bridges' lanes and mesh */
+const attachedOf = new WeakMap<
+  object,
+  { m: object; by: Map<string, number> }
+>();
+function attachedNow(m: object): Map<string, number> {
+  const L = laneGeometry();
+  const had = attachedOf.get(L);
+  if (had && had.m === m) return had.by;
+  const by = new Map<string, number>();
+  attachedOf.set(L, { m, by });
+  return by;
 }
 
 /** the roads laid out, per link, for the mesh and the bridges' lanes they were laid on */
@@ -179,14 +197,17 @@ function lay(
     )
       ? 1
       : 0;
-  return { seg, filed, pts, walk };
+  const at = new Int32Array(pts.length / 2);
+  for (let i = 0; i < at.length; i++)
+    at[i] = polyAt(m, pts[i * 2], pts[i * 2 + 1]);
+  return { seg, filed, pts, walk, at };
 }
 
 function build(prev?: Ways): Ways {
   const m = navOf(terrainMap);
   const seg: number[] = [];
   // (the (tile, segment) pairs, filed into segFrom / segIds once all are in)
-  const filed: number[] = [];
+  const laidHere: (Laid | number)[] = [];
   const x: number[] = [];
   const y: number[] = [];
   const poly: number[] = [];
@@ -194,7 +215,7 @@ function build(prev?: Ways): Ways {
   const cost: number[][] = [];
   // (a point already a node: by its x, then its y, as they are)
   const byPoint = new Map<number, Map<number, number>>();
-  const node = (px: number, py: number) => {
+  const node = (px: number, py: number, at?: number) => {
     let row = byPoint.get(px);
     if (!row) byPoint.set(px, (row = new Map()));
     const had = row.get(py);
@@ -203,7 +224,7 @@ function build(prev?: Ways): Ways {
     row.set(py, id);
     x.push(px);
     y.push(py);
-    poly.push(polyAt(m, px, py));
+    poly.push(at ?? polyAt(m, px, py));
     next.push([]);
     cost.push([]);
     return id;
@@ -218,8 +239,11 @@ function build(prev?: Ways): Ways {
   };
   const laid = laidNow(m);
   const shut: number[] = [];
+  // (the roads standing as the last network update took them in, matchState.roadKeys: a fire
+  // that ended since counts from the next update, the same whenever the graph is built)
+  const standing = new Set(matchState.roadKeys);
   for (const l of G.links) {
-    if (!bridgeStands(l)) continue;
+    if (!standing.has(l.key)) continue;
     let r = laid.get(l.key);
     if (!r) {
       r = lay(m, l.a.x, l.a.y, l.b.x, l.b.y);
@@ -227,8 +251,7 @@ function build(prev?: Ways): Ways {
     }
     const base = seg.length / 4;
     for (const v of r.seg) seg.push(v);
-    for (let i = 0; i < r.filed.length; i += 2)
-      filed.push(r.filed[i], base + r.filed[i + 1]);
+    laidHere.push(r, base);
     // a road runs from post to post through their gates (footprints.ts: inGate); a node in a
     // footprint off the road's line (a bend) is left out
     let prev = -1;
@@ -241,7 +264,7 @@ function build(prev?: Ways): Ways {
         prev = -1;
         continue;
       }
-      const cur = node(px, py);
+      const cur = node(px, py, r.at[i / 2]);
       if (prev >= 0 && r.walk[i / 2 - 1]) join(prev, cur);
       prev = cur;
     }
@@ -250,22 +273,31 @@ function build(prev?: Ways): Ways {
   const segFrom = new Int32Array(MAP_W * MAP_H + 1);
   const lastId = new Int32Array(MAP_W * MAP_H).fill(-1);
   let nFiled = 0;
-  for (let i = 0; i < filed.length; i += 2) {
-    const t = filed[i];
-    if (lastId[t] === filed[i + 1]) continue;
-    lastId[t] = filed[i + 1];
-    segFrom[t + 1]++;
-    nFiled++;
-  }
-  for (let t = 0; t < MAP_W * MAP_H; t++) segFrom[t + 1] += segFrom[t];
-  const segIds = new Int32Array(nFiled);
-  const fill = segFrom.slice(0, MAP_W * MAP_H);
-  lastId.fill(-1);
-  for (let i = 0; i < filed.length; i += 2) {
-    const t = filed[i];
-    if (lastId[t] === filed[i + 1]) continue;
-    lastId[t] = filed[i + 1];
-    segIds[fill[t]++] = filed[i + 1];
+  let segIds = new Int32Array(0);
+  let fill = segFrom;
+  // (two passes over the laid roads' own filings: count, then fill)
+  for (let pass = 0; pass < 2; pass++) {
+    lastId.fill(-1);
+    for (let j = 0; j < laidHere.length; j += 2) {
+      const r = laidHere[j] as Laid;
+      const base = laidHere[j + 1] as number;
+      const f = r.filed;
+      for (let i = 0; i < f.length; i += 2) {
+        const t = f[i];
+        const id = base + f[i + 1];
+        if (lastId[t] === id) continue;
+        lastId[t] = id;
+        if (pass === 0) {
+          segFrom[t + 1]++;
+          nFiled++;
+        } else segIds[fill[t]++] = id;
+      }
+    }
+    if (pass === 0) {
+      for (let t = 0; t < MAP_W * MAP_H; t++) segFrom[t + 1] += segFrom[t];
+      segIds = new Int32Array(nFiled);
+      fill = segFrom.slice(0, MAP_W * MAP_H);
+    }
   }
   // every bridge an edge of its own, end to end over the planks, whatever the road's route does by
   // its ends: its ends are where the lane meets the walkable ground (or its landings' land ends)
@@ -325,10 +357,18 @@ function build(prev?: Ways): Ways {
   }
   // a node off the mesh (on a bridge's planks, or on a road hugging the shore) joins the piece
   // nearest to it that it sees straight: where the planks meet the land, the way off them
+  // (by the node's place, per mesh and bridges' lanes: the answer depends on nothing else)
+  const attached = attachedNow(m);
   for (let i = 0; i < x.length; i++) {
     if (poly[i] >= 0) continue;
-    const near = nearestPoly(m, x[i], y[i], ATTACH);
-    if (near && openLine(x[i], y[i], near.x, near.y)) poly[i] = near.id;
+    const key = x[i] + ',' + y[i];
+    let id = attached.get(key);
+    if (id === undefined) {
+      const near = nearestPoly(m, x[i], y[i], ATTACH);
+      id = near && openLine(x[i], y[i], near.x, near.y) ? near.id : -1;
+      attached.set(key, id);
+    }
+    poly[i] = id;
   }
   const inPoly = new Map<number, number[]>();
   for (let i = 0; i < x.length; i++) {
@@ -346,18 +386,53 @@ function build(prev?: Ways): Ways {
       d = Math.min(d, Math.sqrt(sq(x[i] - m.cx[p]) + sq(y[i] - m.cy[p])));
     seed[p] = d;
   }
-  // (a road built and none gone, so no piece's own road node is farther than it was: the old
-  // walks stand, and only the pieces brought nearer a road spread their walks again. The walks
-  // are the least that every way to a road gives, so this ends where working them out afresh
-  // would, number for number, KAN-91)
-  let grown = !!prev && prev.m === m;
-  if (grown)
-    for (let p = 0; p < m.n && grown; p++)
-      if (seed[p] > prev!.seed[p]) grown = false;
-  const roadDist = grown
+  // (from the last walks on the same mesh: the pieces whose walk led back to a road node now gone
+  // or farther are wiped, and only they, the pieces nearer a road than before and the rim of the
+  // wiped ones spread again. The walks are the least that every way to a road gives, so this ends
+  // where working them out afresh would, number for number, KAN-90/KAN-183)
+  const again = !!prev && prev.m === m;
+  const roadDist = again
     ? prev!.roadDist.slice()
     : new Float64Array(m.n).fill(1e9);
+  /** the piece each walk came from (the piece itself for its own road node, -1 none) */
+  const roadFrom = again
+    ? prev!.roadFrom.slice()
+    : new Int32Array(m.n).fill(-1);
   const hop = hopsOf(m);
+  const wiped = new Uint8Array(m.n);
+  // (nothing to wipe when no piece's own road node went farther: a road only built)
+  let farther = false;
+  if (again)
+    for (let p = 0; p < m.n && !farther; p++)
+      if (seed[p] > prev!.seed[p]) farther = true;
+  if (farther) {
+    // each walk's road piece (where its chain of `roadFrom` ends), worked out once a piece
+    const root = new Int32Array(m.n).fill(-2);
+    const chain: number[] = [];
+    for (let p = 0; p < m.n; p++) {
+      if (root[p] !== -2) continue;
+      chain.length = 0;
+      let q = p;
+      // up the chain to a piece whose road piece is known, its own road piece, or none
+      while (q >= 0 && root[q] === -2 && roadFrom[q] !== q) {
+        chain.push(q);
+        q = roadFrom[q];
+      }
+      let r: number;
+      if (q < 0) r = -1;
+      else if (root[q] !== -2) r = root[q];
+      else r = root[q] = q;
+      for (const c of chain) root[c] = r;
+    }
+    for (let p = 0; p < m.n; p++) {
+      const r = root[p];
+      if (r >= 0 && seed[r] > prev!.seed[r]) {
+        roadDist[p] = 1e9;
+        roadFrom[p] = -1;
+        wiped[p] = 1;
+      }
+    }
+  }
   // (a binary heap of pieces by their walk so far: plain arrays, no pair made per step)
   const heap: number[] = [];
   const val: number[] = [];
@@ -403,9 +478,20 @@ function build(prev?: Ways): Ways {
     const d = seed[p];
     if (d < roadDist[p]) {
       roadDist[p] = d;
+      roadFrom[p] = p;
       push(p, d);
     }
   }
+  // the rim of the wiped pieces: walks that still stand, spread into them again
+  if (farther)
+    for (let p = 0; p < m.n; p++) {
+      if (wiped[p] || roadDist[p] >= 1e9) continue;
+      for (let j = m.adjAt[p]; j < m.adjAt[p + 1]; j++)
+        if (wiped[m.adjN[j]]) {
+          push(p, roadDist[p]);
+          break;
+        }
+    }
   while (heap.length) {
     pop();
     const p = popK;
@@ -416,6 +502,7 @@ function build(prev?: Ways): Ways {
       const nd = d + hop[j];
       if (nd < roadDist[q]) {
         roadDist[q] = nd;
+        roadFrom[q] = p;
         push(q, nd);
       }
     }
@@ -435,6 +522,7 @@ function build(prev?: Ways): Ways {
     cost,
     inPoly,
     roadDist,
+    roadFrom,
     seed,
     laneNodes,
     landNodes,
@@ -445,8 +533,9 @@ function build(prev?: Ways): Ways {
 function shutNow(m: object): string {
   const laid = laidNow(m);
   const shut: number[] = [];
+  const standing = new Set(matchState.roadKeys);
   for (const l of G.links) {
-    if (!bridgeStands(l)) continue;
+    if (!standing.has(l.key)) continue;
     const r = laid.get(l.key);
     if (!r) return '';
     shut.push(-1);
@@ -455,6 +544,9 @@ function shutNow(m: object): string {
   }
   return shut.join();
 }
+
+/** the roads as a build from nothing gives them (tests: what ways() keeps must be the same) */
+export const freshWays = (): Ways => build();
 
 /** the active match's roads as they stand now */
 export function ways(): Ways {
