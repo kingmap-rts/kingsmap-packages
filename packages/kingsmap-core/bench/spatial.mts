@@ -1,8 +1,9 @@
-// KAN-209: the point indices' A/B bench (the scenarios of KAN-175's scale bench), for any core tree.
-//   CORE=<tree>/lib SPATIAL=grid|kdbush|flatbush \
+// KAN-209: A/B bench of the core's "who is near" (the scenarios of KAN-175's scale bench), any core tree.
+//   CORE=<tree>/packages/kingsmap-core/lib VARIANT=<name> \
 //     yarn workspace @kingmap-rts/kingsmap-tools exec tsx --expose-gc <this file> <out.json> [scenario,...]
 // Measure a compiled lib (CORE): through tsx every imported `let` of the core is a getter call and
-// the numbers are off (KAN-175). SPATIAL picks the index of a tree that has several (KAN-209 spike).
+// the numbers are off (KAN-175). Run the trees A/B by turns, three times each, and take medians
+// (docs/spatial.md).
 // Scenarios: duel (1 squad v 1), 5v5, battle500/1000/2000/5000 (soldiers, in squads of 5, two
 // armies charging on an empty plain), bot:<map> (a 20-minute bot match, seed 2000).
 // Per tick: thread CPU time (process.threadCpuUsage) and wall time; GC (count, total, longest
@@ -26,17 +27,8 @@ const { createGame } = (await import(
 const { addUnit } = (await import(
   root + '/sim/world/entities' + ext
 )) as typeof import('../src/sim/world/entities');
-// (a tree before KAN-209 has no choice of index)
-const spatial = (await import(root + '/sim/world/spatial' + ext).catch(
-  () => null,
-)) as typeof import('../src/sim/world/spatial') | null;
-const kind = (process.env.SPATIAL ?? 'grid') as 'grid';
-if (spatial) spatial.setSpatialKind(kind);
-const soldiersMod = (await import(root + '/sim/systems/soldiers' + ext)) as {
-  setFoeSearch?: (m: string) => void;
-};
-const foes = process.env.FOE_SEARCH ?? 'list';
-soldiersMod.setFoeSearch?.(foes);
+// the variant's name in the results (the spike's runs set SPATIAL / FOE_SEARCH on its own tree)
+const variant = process.env.VARIANT ?? 'head';
 
 declare const gc: (() => void) | undefined;
 const fullGc = () => typeof gc === 'function' && gc();
@@ -201,8 +193,7 @@ async function run(name: string) {
   const hash = game.hash();
   const r = {
     name,
-    spatial: spatial ? kind : 'base',
-    foes,
+    variant,
     ticks: cpu.length,
     start: at0,
     end,

@@ -8,8 +8,8 @@
  * over G.units that skips the far ones, and finds the same foe (ties included).
  *
  * What a query returns is fixed by 4-tile buckets: every unit whose bucket (where it stood when it
- * last moved to another bucket) meets the buckets of the asked box. The units sit in a point index
- * (sim/world/spatial.ts, KAN-209) filed at the start of the tick; a unit that moves to another
+ * last moved to another bucket) meets the buckets of the asked box. The units sit in a flat grid of
+ * buckets (sim/world/spatial.ts, KAN-209) filed at the start of the tick; a unit that moves to another
  * bucket is set aside on a short list (the index is filed again when the list grows), so a query is
  * a box of whole buckets in the index, less the units set aside, plus those of them now in the box.
  *
@@ -21,14 +21,15 @@
 import type { Unit } from './types';
 import { MAP_H, MAP_W } from '../config/map';
 import { G } from '../state';
-import { makeIndex, spatialKind, type PointIndex } from './spatial';
+import { CountingGrid } from './spatial';
 
 /** a bucket's side, tiles */
 const CELL = 4;
 const GW = Math.ceil(MAP_W / CELL);
 const GH = Math.ceil(MAP_H / CELL);
 
-let index: PointIndex | null = null;
+/** the units by bucket: a flat grid of 4-tile cells (sim/world/spatial.ts) */
+const index = new CountingGrid(CELL, GW, GH);
 /** where each unit (by its index) stood when the index was filed */
 let ix = new Float64Array(64);
 let iy = new Float64Array(64);
@@ -80,13 +81,11 @@ function refile() {
     isMoved[i] = 0;
   }
   movedN = 0;
-  index!.build(ix, iy, filed);
+  index.build(ix, iy, filed);
 }
 
 /** files every unit of the match under its bucket: the start of a tick's grid */
 export function fileUnits() {
-  if (!index || index.kind !== spatialKind)
-    index = makeIndex(CELL, MAP_W, MAP_H);
   indexOf.clear();
   const us = G.units;
   const n = us.length;
@@ -111,8 +110,8 @@ export function dropUnitGrid() {
   indexOf.clear();
 }
 
-/** the units set aside before the index is filed again (the flat grid files in a few µs, a tree not) */
-const refileAt = () => (index!.kind === 'grid' ? 16 : Math.max(16, filed >> 3));
+/** the units set aside before the index is filed again (it files in a few µs) */
+const REFILE = 16;
 
 /** u's position changed: it moves to its new bucket */
 export function unitMoved(u: Unit) {
@@ -127,7 +126,7 @@ export function unitMoved(u: Unit) {
   if (!isMoved[i]) {
     isMoved[i] = 1;
     moved[movedN++] = i;
-    if (movedN > refileAt()) refile();
+    if (movedN > REFILE) refile();
   }
 }
 
@@ -153,7 +152,7 @@ export function unitsNear(x: number, y: number, r: number): number[] {
   const by0 = clampY(Math.floor((y - r - PAD) / CELL));
   const by1 = clampY(Math.floor((y + r + PAD) / CELL));
   // the box of those buckets (an edge bucket reaches beyond the map)
-  const m = index!.box(
+  const m = index.box(
     bx0 === 0 ? -Infinity : bx0 * CELL,
     by0 === 0 ? -Infinity : by0 * CELL,
     bx1 === GW - 1 ? Infinity : (bx1 + 1) * CELL,

@@ -39,6 +39,9 @@ the PR, and bump the **minor** version.
 
 - `docs/combat.md` — how combat works end to end (squads, soldier-level melee, damage, what the
   front end draws). Keep it in step when combat changes.
+- `docs/spatial.md` — "who is near": the flat grid (`sim/world/spatial.ts`) behind `unitsNear`,
+  `bodiesNear`, `UnitBuckets` and the soldiers' push, why its answers keep their order (ascending
+  ids, tile by tile), and the KAN-209 measurements against KDBush / Flatbush.
 - `sim/config/*` — pure data, typed (`UnitSpec`, `PathSpec`, …). Balance changes go here.
 - `sim/systems/*` — one mechanic per file; functions work on the active match (`G` from
   `sim/state.ts`). New per-tick work is called from `sim/update.ts`.

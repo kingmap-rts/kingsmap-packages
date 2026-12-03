@@ -1,37 +1,17 @@
 /**
- * Indices of points for "who is near" (KAN-209): a set of points filed once (a point's id is its
- * place in the filing, 0, 1, 2, ...) and asked for the ids inside a box.
+ * A flat grid of points for "who is near" (KAN-209): a set of points filed once (a point's id is its
+ * place in the filing, 0, 1, 2, ...) and asked for the ids inside a box, or on the tiles round a
+ * tile.
  *
- * Every query answers in ascending id order, whatever the index does inside, so a loop over it meets
- * the points in the same order as a loop over all of them that skips the ones outside the box: the
- * simulation stays bit-for-bit the same whichever index runs.
+ * Every query answers in ascending id order (by tile, tile after tile), so a loop over it meets the
+ * points in the same order as a loop over all of them that skips the ones outside: the simulation
+ * does not depend on how the points are filed.
  *
- * Three kinds, for the spike's A/B: a flat grid filed by counting sort (cellStart / cellEntries, no
- * library, no allocation, no sort: Teschner et al. 2003, Ten Minute Physics "Spatial hashing"),
- * KDBush and Flatbush (Mapbox).
+ * Filing is a counting sort into cellStart / cellEntries, no library, no allocation, no sort
+ * (Teschner et al. 2003, "Optimized Spatial Hashing for Collision Detection of Deformable Objects";
+ * Ten Minute Physics, "Spatial hashing"). The spike measured it against KDBush and Flatbush: the
+ * trees were 2.5-3.5 times slower in battles (docs/spatial.md).
  */
-import KDBush from 'kdbush';
-import Flatbush from 'flatbush';
-
-export type SpatialKind = 'grid' | 'kdbush' | 'flatbush';
-
-/** the index every new filing uses (benches switch it before a match starts) */
-export let spatialKind: SpatialKind = 'grid';
-
-export function setSpatialKind(k: SpatialKind) {
-  spatialKind = k;
-}
-
-export interface PointIndex {
-  readonly kind: SpatialKind;
-  /** files the points (xs[i], ys[i]) for i < n: point i gets id i */
-  build(xs: Float64Array, ys: Float64Array, n: number): void;
-  /**
-   * ids (ascending) of the filed points with x0 <= x < x1 and y0 <= y < y1 (bounds may be
-   * infinite), written to out from 0; the count
-   */
-  box(x0: number, y0: number, x1: number, y1: number, out: Int32Array): number;
-}
 
 /**
  * The flat grid: square cells of `cell` tiles over gw × gh cells (a point beyond the edge counts in
@@ -40,8 +20,7 @@ export interface PointIndex {
  * points are counted and summed (a mark per filing tells them apart), so filing costs as many steps
  * as there are points, not cells: a duel on a map of 10 000 tiles files its 10 soldiers in 10.
  */
-export class CountingGrid implements PointIndex {
-  readonly kind = 'grid' as const;
+export class CountingGrid {
   /** where each cell's ids begin and end in cellEntries (only for cells marked with this filing) */
   readonly cellStart: Int32Array;
   readonly cellEnd: Int32Array;
@@ -213,82 +192,6 @@ export class CountingGrid implements PointIndex {
   }
 }
 
-/** KDBush over the points; a query is its range() made half-open, sorted by id */
-export class KdIndex implements PointIndex {
-  readonly kind = 'kdbush' as const;
-  private kd: KDBush | null = null;
-  private xs: Float64Array = new Float64Array(0);
-  private ys: Float64Array = new Float64Array(0);
-
-  constructor(readonly nodeSize = 16) {}
-
-  build(xs: Float64Array, ys: Float64Array, n: number) {
-    this.xs = xs;
-    this.ys = ys;
-    if (!n) {
-      this.kd = null;
-      return;
-    }
-    const kd = new KDBush(n, this.nodeSize);
-    for (let i = 0; i < n; i++) kd.add(xs[i], ys[i]);
-    this.kd = kd.finish();
-  }
-
-  box(x0: number, y0: number, x1: number, y1: number, out: Int32Array) {
-    if (!this.kd) return 0;
-    const ids = this.kd.range(x0, y0, x1, y1);
-    ids.sort(byNumber);
-    const xs = this.xs;
-    const ys = this.ys;
-    let m = 0;
-    for (const i of ids) if (xs[i] < x1 && ys[i] < y1) out[m++] = i;
-    return m;
-  }
-}
-
-/** Flatbush over the points (boxes of zero size); a query is its search() made half-open, sorted */
-export class FlatIndex implements PointIndex {
-  readonly kind = 'flatbush' as const;
-  private fb: Flatbush | null = null;
-  private xs: Float64Array = new Float64Array(0);
-  private ys: Float64Array = new Float64Array(0);
-
-  constructor(readonly nodeSize = 16) {}
-
-  build(xs: Float64Array, ys: Float64Array, n: number) {
-    this.xs = xs;
-    this.ys = ys;
-    if (!n) {
-      this.fb = null;
-      return;
-    }
-    const fb = new Flatbush(n, this.nodeSize);
-    for (let i = 0; i < n; i++) fb.add(xs[i], ys[i]);
-    fb.finish();
-    this.fb = fb;
-  }
-
-  box(x0: number, y0: number, x1: number, y1: number, out: Int32Array) {
-    if (!this.fb) return 0;
-    const ids = this.fb.search(x0, y0, x1, y1);
-    ids.sort(byNumber);
-    const xs = this.xs;
-    const ys = this.ys;
-    let m = 0;
-    for (const i of ids) if (xs[i] < x1 && ys[i] < y1) out[m++] = i;
-    return m;
-  }
-}
-
-const byNumber = (a: number, b: number) => a - b;
-
-/** a new index of the kind in use; a grid gets square cells of `cell` tiles over the w × h tiles */
-export function makeIndex(cell: number, w: number, h: number): PointIndex {
-  if (spatialKind === 'kdbush') return new KdIndex();
-  if (spatialKind === 'flatbush') return new FlatIndex();
-  return new CountingGrid(cell, Math.ceil(w / cell), Math.ceil(h / cell));
-}
-
 /**
  * Points filed by the tile they stand on (floor of x and y), asked for the 3 × 3 tiles round a tile:
  * the answer goes tile by tile (rows top down, each left to right), ascending within a tile, as a
@@ -299,13 +202,7 @@ export function makeIndex(cell: number, w: number, h: number): PointIndex {
  * before), as that Map finds them.
  */
 export class TileIndex {
-  readonly kind: SpatialKind;
-  private readonly index: PointIndex;
-  private grid: CountingGrid | null = null;
-  private xs: Float64Array = new Float64Array(0);
-  private ys: Float64Array = new Float64Array(0);
-  private hits = new Int32Array(64);
-  private slots = new Int32Array(10);
+  private readonly grid: CountingGrid;
 
   /** over w × h tiles, with `off` tiles of room round them (beyond that a point counts at the edge) */
   constructor(
@@ -313,20 +210,11 @@ export class TileIndex {
     readonly h: number,
     readonly off: number,
   ) {
-    this.kind = spatialKind;
-    if (spatialKind === 'grid') {
-      this.grid = new CountingGrid(1, w + 2 * off, h + 2 * off, off);
-      this.index = this.grid;
-    } else
-      this.index = spatialKind === 'kdbush' ? new KdIndex() : new FlatIndex();
+    this.grid = new CountingGrid(1, w + 2 * off, h + 2 * off, off);
   }
 
   build(xs: Float64Array, ys: Float64Array, n: number) {
-    this.xs = xs;
-    this.ys = ys;
-    if (this.hits.length < n)
-      this.hits = new Int32Array(Math.max(n, this.hits.length * 2));
-    this.index.build(xs, ys, n);
+    this.grid.build(xs, ys, n);
   }
 
   /**
@@ -343,8 +231,8 @@ export class TileIndex {
     let m = 0;
     const g = this.grid;
     const plain = !wrapW || (tx >= 1 && tx + 1 < wrapW);
-    if (g && plain) {
-      // the flat grid: the cells' runs one after another
+    if (plain) {
+      // the cells' runs one after another
       const start = g.cellStart;
       const end = g.cellEnd;
       const cellMark = g.cellMark;
@@ -364,27 +252,6 @@ export class TileIndex {
         }
       }
       out.length = m;
-      return out;
-    }
-    if (plain) {
-      // a tree: the 3 × 3 tiles as one box, then tile by tile (a stable pass keeps ids ascending)
-      const hits = this.hits;
-      const n = this.index.box(tx - 1, ty - 1, tx + 2, ty + 2, hits);
-      const slots = this.slots;
-      slots.fill(0);
-      const xs = this.xs;
-      const ys = this.ys;
-      for (let j = 0; j < n; j++) {
-        const i = hits[j];
-        slots[(Math.floor(ys[i]) - ty + 1) * 3 + Math.floor(xs[i]) - tx + 2]++;
-      }
-      for (let s = 1; s < 10; s++) slots[s] += slots[s - 1];
-      for (let j = 0; j < n; j++) {
-        const i = hits[j];
-        const s = (Math.floor(ys[i]) - ty + 1) * 3 + Math.floor(xs[i]) - tx + 1;
-        out[slots[s]++] = ids ? ids[i] : i;
-      }
-      out.length = n;
       return out;
     }
     // by the map's side, where keys run on into the next row: tile by tile
@@ -407,19 +274,13 @@ export class TileIndex {
     ids: Int32Array | null,
   ) {
     const g = this.grid;
-    if (g) {
-      const cx = a + this.off;
-      const cy = b + this.off;
-      if (cx < 0 || cy < 0 || cx >= g.gw || cy >= g.gh) return m;
-      const c = cy * g.gw + cx;
-      if (g.cellMark[c] !== g.mark) return m;
-      for (let j = g.cellStart[c]; j < g.cellEnd[c]; j++)
-        out[m++] = ids ? ids[g.cellEntries[j]] : g.cellEntries[j];
-      return m;
-    }
-    const n = this.index.box(a, b, a + 1, b + 1, this.hits);
-    for (let j = 0; j < n; j++)
-      out[m++] = ids ? ids[this.hits[j]] : this.hits[j];
+    const cx = a + this.off;
+    const cy = b + this.off;
+    if (cx < 0 || cy < 0 || cx >= g.gw || cy >= g.gh) return m;
+    const c = cy * g.gw + cx;
+    if (g.cellMark[c] !== g.mark) return m;
+    for (let j = g.cellStart[c]; j < g.cellEnd[c]; j++)
+      out[m++] = ids ? ids[g.cellEntries[j]] : g.cellEntries[j];
     return m;
   }
 }

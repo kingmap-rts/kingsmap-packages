@@ -1,16 +1,7 @@
-// The point indices of KAN-209 answer like walking every point: the same ids, ascending, for any
-// box; by tile, the order a Map of tile -> ids gives (the map's side included).
-import { afterEach, describe, expect, it } from 'vitest';
-import {
-  CountingGrid,
-  FlatIndex,
-  KdIndex,
-  setSpatialKind,
-  spatialKind,
-  TileIndex,
-  type PointIndex,
-  type SpatialKind,
-} from '../src/sim/world/spatial';
+// The flat grid of KAN-209 answers like walking every point: the same ids, ascending, for any box;
+// by tile, the order a Map of tile -> ids gives (the map's side included).
+import { describe, expect, it } from 'vitest';
+import { CountingGrid, TileIndex } from '../src/sim/world/spatial';
 
 function lcg(seed: number) {
   let s = seed;
@@ -42,18 +33,13 @@ function points(n: number, rnd: () => number) {
   return { xs, ys };
 }
 
-const kinds: [string, () => PointIndex][] = [
-  ['grid (cell 4)', () => new CountingGrid(4, 30, 20)],
-  ['grid (cell 1)', () => new CountingGrid(1, W, H)],
-  ['grid (cell 2, room 2)', () => new CountingGrid(2, 64, 44, 2)],
-  ['kdbush', () => new KdIndex()],
-  ['flatbush', () => new FlatIndex()],
+const kinds: [string, () => CountingGrid][] = [
+  ['cell 4', () => new CountingGrid(4, 30, 20)],
+  ['cell 1', () => new CountingGrid(1, W, H)],
+  ['cell 2, room 2', () => new CountingGrid(2, 64, 44, 2)],
 ];
 
-describe('point indices (KAN-209)', () => {
-  const was = spatialKind;
-  afterEach(() => setSpatialKind(was));
-
+describe('the flat grid (KAN-209)', () => {
   for (const [name, make] of kinds)
     it(`${name}: every box gives the points a walk over all keeps, ascending`, () => {
       const rnd = lcg(7);
@@ -87,45 +73,43 @@ describe('point indices (KAN-209)', () => {
       }
     });
 
-  for (const kind of ['grid', 'kdbush', 'flatbush'] as SpatialKind[])
-    it(`${kind}: the 3 × 3 tiles in the order a Map of tiles gives`, () => {
-      setSpatialKind(kind);
-      const rnd = lcg(11);
-      const n = 1500;
-      const xs = new Float64Array(n);
-      const ys = new Float64Array(n);
+  it('the 3 × 3 tiles in the order a Map of tiles gives', () => {
+    const rnd = lcg(11);
+    const n = 1500;
+    const xs = new Float64Array(n);
+    const ys = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      xs[i] = rnd() * W;
+      ys[i] = rnd() * H;
+      // crowds by the sides of the map, where tile keys run into the next row
+      if (i % 5 === 0) xs[i] = rnd() < 0.5 ? rnd() * 1.5 : W - rnd() * 1.5;
+    }
+    for (const wrap of [W, 0]) {
+      const t = new TileIndex(W, H, 2);
+      t.build(xs, ys, n);
+      // the reference: a Map of tile key -> ids (y * W + x, or a key with no wrap)
+      const stride = wrap || 4096;
+      const cells = new Map<number, number[]>();
       for (let i = 0; i < n; i++) {
-        xs[i] = rnd() * W;
-        ys[i] = rnd() * H;
-        // crowds by the sides of the map, where tile keys run into the next row
-        if (i % 5 === 0) xs[i] = rnd() < 0.5 ? rnd() * 1.5 : W - rnd() * 1.5;
+        const k = (Math.floor(ys[i]) + 1) * stride + Math.floor(xs[i]) + 1;
+        const c = cells.get(k);
+        if (c) c.push(i);
+        else cells.set(k, [i]);
       }
-      for (const wrap of [W, 0]) {
-        const t = new TileIndex(W, H, 2);
-        t.build(xs, ys, n);
-        // the reference: a Map of tile key -> ids (y * W + x, or a key with no wrap)
-        const stride = wrap || 4096;
-        const cells = new Map<number, number[]>();
-        for (let i = 0; i < n; i++) {
-          const k = (Math.floor(ys[i]) + 1) * stride + Math.floor(xs[i]) + 1;
-          const c = cells.get(k);
-          if (c) c.push(i);
-          else cells.set(k, [i]);
-        }
-        const ids = new Int32Array(n);
-        for (let i = 0; i < n; i++) ids[i] = n - i;
-        const out: number[] = [];
-        for (let q = 0; q < 2000; q++) {
-          const tx = q < 200 ? (q % 2 ? 0 : W - 1) : Math.floor(rnd() * W);
-          const ty = Math.floor(rnd() * H);
-          const want: number[] = [];
-          for (let oy = -1; oy <= 1; oy++)
-            for (let ox = -1; ox <= 1; ox++) {
-              const c = cells.get((ty + 1 + oy) * stride + tx + 1 + ox);
-              if (c) for (const i of c) want.push(ids[i]);
-            }
-          expect(t.around(tx, ty, wrap, out, ids)).toEqual(want);
-        }
+      const ids = new Int32Array(n);
+      for (let i = 0; i < n; i++) ids[i] = n - i;
+      const out: number[] = [];
+      for (let q = 0; q < 2000; q++) {
+        const tx = q < 200 ? (q % 2 ? 0 : W - 1) : Math.floor(rnd() * W);
+        const ty = Math.floor(rnd() * H);
+        const want: number[] = [];
+        for (let oy = -1; oy <= 1; oy++)
+          for (let ox = -1; ox <= 1; ox++) {
+            const c = cells.get((ty + 1 + oy) * stride + tx + 1 + ox);
+            if (c) for (const i of c) want.push(ids[i]);
+          }
+        expect(t.around(tx, ty, wrap, out, ids)).toEqual(want);
       }
-    });
+    }
+  });
 });

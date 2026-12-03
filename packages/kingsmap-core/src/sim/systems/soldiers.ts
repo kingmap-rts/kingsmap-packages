@@ -47,12 +47,7 @@ import {
 import { shutAt } from '../world/footprints';
 import { BODY } from '../config/buildings';
 import { unitsNear } from '../world/unitGrid';
-import {
-  makeIndex,
-  spatialKind,
-  TileIndex,
-  type PointIndex,
-} from '../world/spatial';
+import { TileIndex } from '../world/spatial';
 import { MAP_H, MAP_W } from '../config/map';
 import { blowBonus, kill, melee, MELEE_PACE } from './combat';
 import { laneDir, laneSpot, onLanding, overWater, wayOnto } from './bridges';
@@ -580,139 +575,11 @@ const snapped = new Set<Soldier>();
 /** every live soldier in a fight this tick, with his unit: bodies push each other apart */
 const bodies: Soldier[] = [];
 const bodyUnit: Unit[] = [];
-/** where each body stood when it was filed, and the index of them by tile (KAN-209) */
+/** where each body stood when it was filed, and the bodies by tile (KAN-209) */
 let bodyX = new Float64Array(64);
 let bodyY = new Float64Array(64);
-let bodyIndex: TileIndex | null = null;
+const bodyIndex = new TileIndex(MAP_W, MAP_H, 2);
 const around: number[] = [];
-
-/**
- * How a soldier finds the foe soldier he crosses blades with (KAN-209 spike): 'list' walks every
- * soldier of the foe squads close by, 'index' asks a point index of those soldiers for the ones
- * within FOE_LOOK of his place (the same foe, ties included), 'cache' keeps his foe for a few ticks
- * and looks again on his own tick only (not the same simulation: an experiment).
- */
-export type FoeSearch = 'list' | 'index' | 'cache';
-export let foeSearch: FoeSearch = 'list';
-export function setFoeSearch(m: FoeSearch) {
-  foeSearch = m;
-}
-/** with 'cache', a soldier looks for a foe again every this many ticks (spread by who he is) */
-export const FOE_KEEP = 4;
-
-/** the foe squads' soldiers filed for the search (by squad: a squad's soldiers one after another) */
-let foeIndex: PointIndex | null = null;
-let foeX = new Float64Array(64);
-let foeY = new Float64Array(64);
-let foeFid = new Int32Array(64);
-let foeAt = new Int32Array(64);
-let foeSnapped = new Uint8Array(64);
-let foeHits = new Int32Array(64);
-const foeSol: Soldier[] = [];
-const foeUnits: Unit[] = [];
-let fidStart = new Int32Array(64);
-let listPos = new Int32Array(64);
-let listTag = new Int32Array(64);
-let listSerial = 0;
-const fidOf = new Map<Unit, number>();
-/** the fighter whose list is marked, and the tick's number (for 'cache') */
-let listMarkedFor: Unit | null = null;
-let tickNo = 0;
-const snappedPts: number[] = [];
-
-/** files the soldiers of every squad some fighter may cross blades with */
-function fileFoes() {
-  fidOf.clear();
-  foeUnits.length = 0;
-  foeSol.length = 0;
-  snappedPts.length = 0;
-  let n = 0;
-  for (const u of fighters)
-    for (const e of foesOf.get(u)!) {
-      if (fidOf.has(e)) continue;
-      const fid = foeUnits.length;
-      fidOf.set(e, fid);
-      foeUnits.push(e);
-      if (fidStart.length <= fid + 1) {
-        const a = new Int32Array(fidStart.length * 2);
-        a.set(fidStart);
-        fidStart = a;
-        listPos = new Int32Array(a.length);
-        listTag = new Int32Array(a.length);
-        listSerial = 0;
-      }
-      fidStart[fid] = n;
-      const sol = e.sol!;
-      if (foeX.length < n + sol.length) {
-        const cap = Math.max(n + sol.length, foeX.length * 2);
-        const grow = <T extends Float64Array | Int32Array | Uint8Array>(
-          a: T,
-          b: T,
-        ) => {
-          b.set(a);
-          return b;
-        };
-        foeX = grow(foeX, new Float64Array(cap));
-        foeY = grow(foeY, new Float64Array(cap));
-        foeFid = grow(foeFid, new Int32Array(cap));
-        foeAt = grow(foeAt, new Int32Array(cap));
-        foeSnapped = new Uint8Array(cap);
-        foeHits = new Int32Array(cap);
-      }
-      for (let i = 0; i < sol.length; i++) {
-        foeX[n] = sol[i].x;
-        foeY[n] = sol[i].y;
-        foeFid[n] = fid;
-        foeAt[n] = i;
-        foeSnapped[n] = 0;
-        foeSol.push(sol[i]);
-        n++;
-      }
-    }
-  if (!foeIndex || foeIndex.kind !== spatialKind)
-    foeIndex = makeIndex(2, MAP_W, MAP_H);
-  foeIndex.build(foeX, foeY, n);
-}
-
-/** soldier i of u was put on his place by fiat: the search finds him there, not where he was filed */
-function foeSnap(u: Unit, i: number) {
-  const fid = fidOf.get(u);
-  if (fid === undefined) return;
-  const p = fidStart[fid] + i;
-  if (foeSnapped[p]) return;
-  foeSnapped[p] = 1;
-  snappedPts.push(p);
-}
-
-/** marks the squads of list as this soldier's foes: listPos is where each stands in it */
-function markList(list: Unit[]) {
-  if (++listSerial > 0x3fffffff) {
-    listTag.fill(0);
-    listSerial = 1;
-  }
-  for (let j = 0; j < list.length; j++) {
-    const fid = fidOf.get(list[j])!;
-    listPos[fid] = j;
-    listTag[fid] = listSerial;
-  }
-}
-
-/** how a candidate ranks among equal scores: the order the list walk meets them in */
-const order = (p: number) => listPos[foeFid[p]] * 4096 + foeAt[p];
-
-/** the points to look at: the index's within [x0, x1) × [y0, y1), then those put back by fiat */
-function foeCandidates(x0: number, y0: number, x1: number, y1: number) {
-  let m = foeIndex!.box(x0, y0, x1, y1, foeHits);
-  let k = 0;
-  for (let j = 0; j < m; j++) {
-    const p = foeHits[j];
-    if (!foeSnapped[p] && listTag[foeFid[p]] === listSerial) foeHits[k++] = p;
-  }
-  m = k;
-  for (const p of snappedPts)
-    if (listTag[foeFid[p]] === listSerial) foeHits[m++] = p;
-  return m;
-}
 
 /**
  * One tick of soldiers: keep them in step with their units, walk them to their places or to their
@@ -721,8 +588,6 @@ function foeCandidates(x0: number, y0: number, x1: number, y1: number) {
  */
 export function stepSoldiers(dt: number) {
   const us = G.units;
-  listMarkedFor = null;
-  tickNo = Math.round(G.t / dt);
   fighters.length = 0;
   foesOf.clear();
   struck.clear();
@@ -750,7 +615,6 @@ export function stepSoldiers(dt: number) {
     fighters.push(u);
     foesOf.set(u, list);
   }
-  if (foeSearch !== 'list') fileFoes();
   // every live soldier this tick (blows and the crowd may move each only so far, see below)
   starts.length = 0;
   for (const u of us) {
@@ -787,7 +651,6 @@ export function stepSoldiers(dt: number) {
         s.x = px;
         s.y = py;
         snapped.add(s);
-        if (foeSearch !== 'list') foeSnap(u, i);
       }
       if (!list) {
         s.sw = -1;
@@ -810,75 +673,22 @@ export function stepSoldiers(dt: number) {
       let foe: Soldier | null = null;
       let fu: Unit | null = null;
       let best = Infinity;
-      if (foeSearch === 'list') {
-        for (let j = 0; j < list.length; j++) {
-          const e = list[j];
-          if (e.dead) continue;
-          for (const f of e.sol!) {
-            if (f.hp <= 0) continue;
-            const d = dist(px, py, f.x, f.y);
-            if (d > FOE_LOOK) continue;
-            const score =
-              d +
-              (e.id === s.fu && f.k === s.fk ? -STICK : 0) +
-              (e.id === u.tgt ? 0 : 0.3) +
-              SPREAD * (aimedAt.get(e.id * SEATS_KEY + f.k) ?? 0);
-            if (score < best) {
-              best = score;
-              foe = f;
-              fu = e;
-            }
-          }
-        }
-      } else {
-        if (listMarkedFor !== u) {
-          markList(list);
-          listMarkedFor = u;
-        }
-        // (with 'cache': the foe he faced, while he still may, until his own tick to look again)
-        if (
-          foeSearch === 'cache' &&
-          s.fu &&
-          (u.id * 7 + s.k + tickNo) % FOE_KEEP !== 0
-        ) {
-          const fid = fidOf.get(G.byId.get(s.fu) as Unit);
-          if (fid !== undefined && listTag[fid] === listSerial) {
-            const e = foeUnits[fid];
-            const f = e.dead ? null : soldierOf(e, s.fk);
-            if (f && f.hp > 0 && dist(px, py, f.x, f.y) <= FOE_LOOK) {
-              foe = f;
-              fu = e;
-            }
-          }
-        }
-        if (!foe) {
-          let bo = 0x7fffffff;
-          const m = foeCandidates(
-            px - FOE_LOOK - 1e-9,
-            py - FOE_LOOK - 1e-9,
-            px + FOE_LOOK + 1e-9,
-            py + FOE_LOOK + 1e-9,
-          );
-          for (let j = 0; j < m; j++) {
-            const p = foeHits[j];
-            const e = foeUnits[foeFid[p]];
-            if (e.dead) continue;
-            const f = foeSol[p];
-            if (f.hp <= 0) continue;
-            const d = dist(px, py, f.x, f.y);
-            if (d > FOE_LOOK) continue;
-            const score =
-              d +
-              (e.id === s.fu && f.k === s.fk ? -STICK : 0) +
-              (e.id === u.tgt ? 0 : 0.3) +
-              SPREAD * (aimedAt.get(e.id * SEATS_KEY + f.k) ?? 0);
-            const o = order(p);
-            if (score < best || (score === best && o < bo)) {
-              best = score;
-              bo = o;
-              foe = f;
-              fu = e;
-            }
+      for (let j = 0; j < list.length; j++) {
+        const e = list[j];
+        if (e.dead) continue;
+        for (const f of e.sol!) {
+          if (f.hp <= 0) continue;
+          const d = dist(px, py, f.x, f.y);
+          if (d > FOE_LOOK) continue;
+          const score =
+            d +
+            (e.id === s.fu && f.k === s.fk ? -STICK : 0) +
+            (e.id === u.tgt ? 0 : 0.3) +
+            SPREAD * (aimedAt.get(e.id * SEATS_KEY + f.k) ?? 0);
+          if (score < best) {
+            best = score;
+            foe = f;
+            fu = e;
           }
         }
       }
@@ -896,48 +706,19 @@ export function stepSoldiers(dt: number) {
       let d = dist(s.x, s.y, foe.x, foe.y);
       // his foe is not in reach yet but another is: he strikes that one now
       if (d > REACH + SOLDIER_R - 0.02 && s.cd <= 0) {
-        if (foeSearch === 'list') {
-          for (const e of list)
-            if (!e.dead)
-              for (const f of e.sol!) {
-                if (f.hp <= 0) continue;
-                const df = dist(s.x, s.y, f.x, f.y);
-                if (df < d && openLine(s.x, s.y, f.x, f.y)) {
-                  d = df;
-                  foe = f;
-                  fu = e;
-                }
+        for (const e of list)
+          if (!e.dead)
+            for (const f of e.sol!) {
+              if (f.hp <= 0) continue;
+              const df = dist(s.x, s.y, f.x, f.y);
+              if (df < d && openLine(s.x, s.y, f.x, f.y)) {
+                d = df;
+                foe = f;
+                fu = e;
               }
-        } else {
-          // (the nearest with a clear line, the first in the list walk's order among the nearest)
-          let bo = -1;
-          const m = foeCandidates(
-            s.x - d,
-            s.y - d,
-            s.x + d + 1e-9,
-            s.y + d + 1e-9,
-          );
-          for (let j = 0; j < m; j++) {
-            const p = foeHits[j];
-            const e = foeUnits[foeFid[p]];
-            if (e.dead) continue;
-            const f = foeSol[p];
-            if (f.hp <= 0) continue;
-            const df = dist(s.x, s.y, f.x, f.y);
-            const o = order(p);
-            if (
-              (df < d || (df === d && bo >= 0 && o < bo)) &&
-              openLine(s.x, s.y, f.x, f.y)
-            ) {
-              d = df;
-              bo = o;
-              foe = f;
-              fu = e;
             }
-          }
-        }
-        s.fu = fu!.id;
-        s.fk = foe!.k;
+        s.fu = fu.id;
+        s.fk = foe.k;
       }
       if (
         d <= REACH + SOLDIER_R - 0.02 &&
@@ -1077,8 +858,6 @@ function pushBodies() {
     bodyX[i] = bodies[i].x;
     bodyY[i] = bodies[i].y;
   }
-  if (!bodyIndex || bodyIndex.kind !== spatialKind)
-    bodyIndex = new TileIndex(MAP_W, MAP_H, 2);
   bodyIndex.build(bodyX, bodyY, n);
   for (let i = 0; i < n; i++) {
     const a = bodies[i];

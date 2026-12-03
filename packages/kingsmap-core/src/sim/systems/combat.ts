@@ -18,7 +18,7 @@ import { lootCarried, centerX, centerY } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
 import { gain } from '../ledger';
 import { unitsNear } from '../world/unitGrid';
-import { spatialKind, TileIndex } from '../world/spatial';
+import { TileIndex } from '../world/spatial';
 import { blast, woundUnit } from './soldiers';
 import { SPLASH_EDGE, SPLASH_K, SPLASH_R } from '../config/soldiers';
 
@@ -475,18 +475,16 @@ export function steerPast(
 }
 
 /**
- * the live units filed by the tile they stand on (KAN-209: a point index, sim/world/spatial.ts), see
+ * the live units filed by the tile they stand on (KAN-209: a flat grid, sim/world/spatial.ts), see
  * indexBodies: point k is unit bodyOf[k] of G.units
  */
-let bodyIndex: TileIndex | null = null;
+const bodyIndex = new TileIndex(MAP_W, MAP_H, 2);
 let bodyX = new Float64Array(64);
 let bodyY = new Float64Array(64);
 let bodyOf = new Int32Array(64);
 
 /** files every unit under its tile; call when positions changed (once per tick, and before separation) */
 export function indexBodies() {
-  if (!bodyIndex || bodyIndex.kind !== spatialKind)
-    bodyIndex = new TileIndex(MAP_W, MAP_H, 2);
   const us = G.units;
   if (bodyX.length < us.length) {
     const cap = Math.max(us.length, bodyX.length * 2);
@@ -509,10 +507,6 @@ const near: number[] = [];
 
 /** indices of the units on the 3x3 tiles around (x, y), as filed by indexBodies (ascending per tile) */
 export function bodiesNear(x: number, y: number): number[] {
-  if (!bodyIndex) {
-    near.length = 0;
-    return near;
-  }
   // (tiles are keyed y * MAP_W + x: past the map's side the next row's first tile)
   return bodyIndex.around(x | 0, y | 0, MAP_W, near, bodyOf);
 }

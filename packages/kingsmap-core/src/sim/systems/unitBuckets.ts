@@ -7,7 +7,7 @@
 import type { Unit } from '../world/types';
 import { MAP_H, MAP_W } from '../config/map';
 import { G } from '../state';
-import { makeIndex, spatialKind, type PointIndex } from '../world/spatial';
+import { CountingGrid } from '../world/spatial';
 
 const CELL = 4;
 const GW = Math.ceil(MAP_W / CELL);
@@ -23,7 +23,7 @@ const cellY = (y: number) => {
 };
 
 // (one index for every UnitBuckets: the network update makes one per pass and drops it)
-let index: PointIndex | null = null;
+const index = new CountingGrid(CELL, GW, GH);
 let hits = new Int32Array(64);
 /** which UnitBuckets the shared index was last filed for (each has its number) */
 let filedBy = 0;
@@ -40,7 +40,7 @@ export class UnitBuckets {
 
   constructor(units: Unit[] = G.units) {
     this.units = units;
-    // (KAN-209: a point index, sim/world/spatial.ts)
+    // (KAN-209: a flat grid of buckets, sim/world/spatial.ts)
     let n = 0;
     for (const u of units) if (!u.dead) n++;
     this.pointOf = new Int32Array(n);
@@ -58,8 +58,6 @@ export class UnitBuckets {
   }
 
   private file() {
-    if (!index || index.kind !== spatialKind)
-      index = makeIndex(CELL, MAP_W, MAP_H);
     const n = this.pointOf.length;
     if (hits.length < n) hits = new Int32Array(Math.max(n, hits.length * 2));
     index.build(this.px, this.py, n);
@@ -78,7 +76,7 @@ export class UnitBuckets {
     const cy0 = cellY(y0);
     const cy1 = cellY(y1);
     // every live unit in those buckets (an edge bucket reaches beyond the map)
-    const m = index!.box(
+    const m = index.box(
       cx0 === 0 ? -Infinity : cx0 * CELL,
       cy0 === 0 ? -Infinity : cy0 * CELL,
       cx1 === GW - 1 ? Infinity : (cx1 + 1) * CELL,
