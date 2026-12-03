@@ -10,7 +10,7 @@
  * Filing is a counting sort into cellStart / cellEntries, no library, no allocation, no sort
  * (Teschner et al. 2003, "Optimized Spatial Hashing for Collision Detection of Deformable Objects";
  * Ten Minute Physics, "Spatial hashing"). The spike measured it against KDBush and Flatbush: the
- * trees were 2.5-3.5 times slower in battles (docs/spatial.md).
+ * trees were 2.5-3.5 times slower in battles (docs/systems/spatial.md).
  */
 
 /**

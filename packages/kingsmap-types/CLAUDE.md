@@ -1,7 +1,8 @@
 # kingsmap-types — conventions
 
 The one place for types shared by the projects of King's Map. Every other package and app
-imports its types from here.
+imports its types from here. More: `docs/architecture/types.md` in the repo root; a change here
+updates that page (and `docs/systems/palette.md` for the palette) in the same commit.
 
 - **Types and constant enums only, no logic.** A function belongs in kingsmap-protocol
   (validators) or kingsmap-core (simulation).
