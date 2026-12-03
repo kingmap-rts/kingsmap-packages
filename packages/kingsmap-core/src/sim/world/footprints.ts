@@ -25,6 +25,8 @@ const key = (x: number, y: number) =>
 let filedFor: Building[] | null = null;
 let filedCount = -1;
 let filed = new Map<number, Building[]>();
+/** where each filed building stands in G.buildings: what breaks a tie in buildingAcross */
+let filedOrder = new Map<Building, number>();
 /** counts the times the footprints were filed: what is built from them (the road nodes) is rebuilt
  * when it moves on */
 let rev = 0;
@@ -45,10 +47,13 @@ function index() {
   const bs = G.buildings;
   if (filedFor === bs && filedCount === bs.length) return filed;
   filed = new Map();
+  filedOrder = new Map();
   // what the footprints are (their centres and sizes): the revision moves on only when it changes
   let sig = 0;
-  for (const b of bs) {
+  for (let i = 0; i < bs.length; i++) {
+    const b = bs[i];
     if (b.dead) continue;
+    filedOrder.set(b, i);
     sig = (Math.imul(sig, 31) + Math.floor(b.x * 64)) | 0;
     sig = (Math.imul(sig, 31) + Math.floor(b.y * 64)) | 0;
     sig = (Math.imul(sig, 31) + Math.floor(footprint(b) * 64)) | 0;
@@ -167,17 +172,49 @@ export function buildingAcross(
   const dx = bx - ax;
   const dy = by - ay;
   const l2 = dx * dx + dy * dy;
-  let best: { b: Building; t: number } | null = null;
-  for (const b of G.buildings) {
-    if (b.dead || skip?.has(b)) continue;
+  let best: Building | null = null;
+  let bestT = 0;
+  // the nearest cut along the bit; a tie goes to the building first in G.buildings, as a walk
+  // over them all in order would find it
+  const look = (b: Building, order: number) => {
+    if (b.dead || skip?.has(b)) return;
     const r = footprint(b) + pad;
-    if (sq(ax - b.x) + sq(ay - b.y) < r * r) continue;
+    if (sq(ax - b.x) + sq(ay - b.y) < r * r) return;
     let t = l2 ? ((b.x - ax) * dx + (b.y - ay) * dy) / l2 : 0;
     t = t < 0 ? 0 : t > 1 ? 1 : t;
-    if (sq(ax + dx * t - b.x) + sq(ay + dy * t - b.y) >= r * r) continue;
-    if (!best || t < best.t) best = { b, t };
+    if (sq(ax + dx * t - b.x) + sq(ay + dy * t - b.y) >= r * r) return;
+    if (
+      !best ||
+      t < bestT ||
+      (t === bestT &&
+        b !== best &&
+        (order < 0 ? filedOrder.get(b)! : order) < filedOrder.get(best)!)
+    ) {
+      best = b;
+      bestT = t;
+    }
+  };
+  const bs = G.buildings;
+  const X0 = Math.floor(Math.min(ax, bx) / 4);
+  const X1 = Math.floor(Math.max(ax, bx) / 4);
+  const Y0 = Math.floor(Math.min(ay, by) / 4);
+  const Y1 = Math.floor(Math.max(ay, by) / 4);
+  if (pad > PAD_MAX || (X1 - X0 + 1) * (Y1 - Y0 + 1) > bs.length) {
+    // a wide pad (not filed for) or a bit across more buckets than there are buildings: each in turn
+    index();
+    for (let i = 0; i < bs.length; i++) look(bs[i], i);
+  } else {
+    // only the buckets of the bit's box: a building is filed under every bucket within
+    // footprint + PAD_MAX of its centre, so the bucket of the bit's point nearest it holds it (a
+    // building met twice gives the same t and keeps the same winner)
+    const all = index();
+    for (let y = Y0; y <= Y1; y++)
+      for (let x = X0; x <= X1; x++) {
+        const a = all.get((y + 1) * 4096 + x + 1);
+        if (a) for (const b of a) look(b, -1);
+      }
   }
-  return best;
+  return best ? { b: best, t: bestT } : null;
 }
 
 /** a road leaves a building through a gate this wide each side of its line, tiles */
