@@ -14,5 +14,9 @@ export default defineConfig({
       ),
     },
   },
-  test: { include: ['test/**/*.test.ts'], testTimeout: 120000 },
+  test: {
+    include: ['test/**/*.test.ts'],
+    testTimeout: 120000,
+    setupFiles: ['test/support/spatial-kind.ts'],
+  },
 });

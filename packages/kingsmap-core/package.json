@@ -42,7 +42,9 @@
   },
   "dependencies": {
     "@kingmap-rts/kingsmap-protocol": "workspace:^",
-    "@kingmap-rts/kingsmap-types": "workspace:^"
+    "@kingmap-rts/kingsmap-types": "workspace:^",
+    "flatbush": "^4.9.0",
+    "kdbush": "^4.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",

@@ -489,6 +489,8 @@ __metadata:
     "@kingmap-rts/kingsmap-protocol": "workspace:^"
     "@kingmap-rts/kingsmap-types": "workspace:^"
     "@types/node": "npm:^22.20.5"
+    flatbush: "npm:^4.9.0"
+    kdbush: "npm:^4.1.0"
     typescript: "npm:^6.0.3"
     vite: "npm:^8.3.8"
     vitest: "npm:^5.1.2"
@@ -3032,6 +3034,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"flatbush@npm:^4.9.0":
+  version: 4.9.0
+  resolution: "flatbush@npm:4.9.0"
+  checksum: 10c0/dfb0b056d34ec2342bb66a51dc154b6d9f6c08e720a4080f790b8d175711ca82c21674f409bbbafd7b12fe090a7af4b7cdd211fdfbc85cbda286326db93dd857
+  languageName: node
+  linkType: hard
+
 "flatted@npm:^3.2.9":
   version: 3.4.4
   resolution: "flatted@npm:3.4.4"
@@ -4007,6 +4016,13 @@ __metadata:
   version: 6.0.2
   resolution: "just-diff@npm:6.0.2"
   checksum: 10c0/1931ca1f0cea4cc480172165c189a84889033ad7a60bee302268ba8ca9f222b43773fd5f272a23ee618d43d85d3048411f06b635571a198159e9a85bb2495f5c
+  languageName: node
+  linkType: hard
+
+"kdbush@npm:^4.1.0":
+  version: 4.1.0
+  resolution: "kdbush@npm:4.1.0"
+  checksum: 10c0/b47c8a27de438df1e60080f73e3793217b4542a62bed7f07c8c29b0bf53359bbdba1e97305e396f7f4d28f98e31ce3fd21500dc3de03a44d8cda71a3d70ff7bb
   languageName: node
   linkType: hard
 
