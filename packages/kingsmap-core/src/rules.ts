@@ -11,15 +11,12 @@ export { SEATS, TILE_PX, MAP_W, MAP_H, TILES, COLORS } from './sim/config/map';
 // ---- roads and territory ----
 export {
   ROAD_LEN,
-  ROAD_BETA,
-  ROAD_DETOUR,
   ROAD_PACE,
   HQ_RADIUS,
   POST_RADIUS,
   CAPTURE_TIME,
   CAPTURE_HOLD_TIME,
   CAPTURERS,
-  CAPTURE_R,
   ARSON_TIME,
   BURN_TIME,
   BURN_IMMUNITY,
@@ -65,8 +62,7 @@ export {
 } from './sim/world/deposits';
 
 // ---- soldier-level melee ----
-export { SOLDIER_R, REACH, STAND, WIND, FORM } from './sim/config/soldiers';
-export { slotsOf } from './sim/systems/soldiers';
+export { WIND } from './sim/config/soldiers';
 
 // ---- economy ----
 export {
@@ -75,7 +71,6 @@ export {
   YIELD_ORE,
   YIELD_GRAIN,
   YIELD_FOREST,
-  YIELD_PLAIN,
   YIELD_CRYSTAL,
   CONVOY_CAP,
   STOCK_CAP,
@@ -90,12 +85,7 @@ export {
 } from './sim/config/economy';
 
 // ---- match, diplomacy, paths ----
-export {
-  DOMINATION_SHARE,
-  DOMINATION_HOLD,
-  DIFFICULTY,
-} from './sim/config/match';
-export { DEFAULT_BOT_PARAMS } from './sim/config/ai';
+export { DOMINATION_SHARE, DOMINATION_HOLD } from './sim/config/match';
 export {
   PACT_TIME,
   TRAITOR_TIME,
@@ -107,7 +97,6 @@ export {
   SAY_KINDS,
 } from './sim/config/diplomacy';
 export {
-  PATH_COST,
   ULT_COOLDOWN,
   PATHS,
   PERKS,
@@ -117,35 +106,19 @@ export {
   nodeCost,
 } from './sim/config/paths';
 export { nodeRefusal } from './sim/systems/paths';
-// where a road runs (the map draws it along this route) and whose land cuts it; where it crosses
-// water on a bridge (the map draws it along bridgeSpans, troops walk its lane: bridgeLanes; the
-// water tiles under it, bridgeTiles, only keep the map's decor off it)
-export {
-  roadRoute,
-  roadTiles,
-  bridgeSpans,
-  bridgeLanes,
-  bridgeTiles,
-  type RoadPt,
-} from './sim/systems/roads';
-// which pairs of a realm's posts get a road (KAN-54): the same rule the network is built by
-export {
-  roadLandCut,
-  roadPairs,
-  newPostRoads,
-  type RoadPost,
-} from './sim/systems/network';
+// where a road runs (the map draws it along this route); where it crosses water on a bridge (the
+// map draws it along bridgeSpans; the water tiles under it, bridgeTiles, only keep the map's decor off it)
+export { roadRoute, bridgeSpans, bridgeTiles } from './sim/systems/roads';
 export { unitUnlocked } from './sim/modifiers';
 
 // ---- pure helpers ----
-export { tileIndex, inBounds, dist, segmentDist } from './sim/util/geometry';
+export { dist } from './sim/util/geometry';
 export { goodsTotal, dominantResource } from './sim/util/resources';
 /** deterministic value noise of the map generator (handy for decorating tiles the same way everywhere) */
-export { noiseHash, fbm } from './sim/util/noise';
+export { noiseHash } from './sim/util/noise';
 export {
   isDepot,
   canHire,
-  buildingIcon,
   centerX,
   centerY,
   wagonLoad,
@@ -160,7 +133,6 @@ export {
 } from './sim/modifiers';
 export { squadSize, soldierCount } from './sim/systems/squads';
 export {
-  capturer,
   takesPost,
   takeable,
   canCapture,
