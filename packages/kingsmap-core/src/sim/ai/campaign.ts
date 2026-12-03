@@ -2,6 +2,7 @@
 import type { Building, Player, Point, Unit } from '../world/types';
 import { FOREVER } from '../config/ai';
 import { G } from '../state';
+import { unitsNear } from '../world/unitGrid';
 import { hostile } from '../systems/diplomacy';
 import { marchedTo, orderMove } from '../systems/movement';
 import { soldierCount } from '../systems/squads';
@@ -93,7 +94,9 @@ export function campaign(
   // home defence: recall the group only when the defenders at home are outnumbered
   if (threat && td < 11 && group.length) {
     let foes = 0;
-    for (const e of G.units)
+    // (the units near the threat, KAN-209)
+    for (const i of unitsNear(threat.x, threat.y, 6)) {
+      const e = G.units[i];
       if (
         !e.dead &&
         hostile(p.id, e.owner) &&
@@ -101,6 +104,7 @@ export function campaign(
         dist(e.x, e.y, threat.x, threat.y) < 6
       )
         foes += e.n || 1;
+    }
     const home = soldierCount(
       army.filter(
         u =>

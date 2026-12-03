@@ -47,6 +47,9 @@ the PR, and bump the **minor** version.
 - `docs/gridless-core.md` — the map and movement without a grid: the navmesh, way-finding and its
   repaths, roads and bridges, buildings at points, realms of circles, the map generator. Keep it in
   step when movement, the map or the network changes.
+- `docs/spatial.md` — "who is near": the flat grid (`sim/world/spatial.ts`) behind `unitsNear`,
+  `bodiesNear`, `UnitBuckets` and the soldiers' push, why its answers keep their order (ascending
+  ids, tile by tile), and the KAN-209 measurements against KDBush / Flatbush.
 - `sim/config/*` — pure data, typed (`UnitSpec`, `PathSpec`, …). Balance changes go here.
 - `sim/systems/*` — one mechanic per file; functions work on the active match (`G` from
   `sim/state.ts`). New per-tick work is called from `sim/update.ts`.

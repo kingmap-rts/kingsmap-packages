@@ -3,7 +3,7 @@ import { buildingsChanged, footprint } from '../world/footprints';
 import { Color } from '@kingmap-rts/kingsmap-types';
 import type { Building, Entity, Unit } from '../world/types';
 import { RESOURCES } from '../config/economy';
-import { COLORS, MAP_W, SEATS } from '../config/map';
+import { COLORS, MAP_H, MAP_W, SEATS } from '../config/map';
 import { UNITS } from '../config/units';
 import { G } from '../state';
 import { hostile } from './diplomacy';
@@ -18,6 +18,7 @@ import { lootCarried, centerX, centerY } from '../world/entities';
 import { logEvent, msg, notify } from '../world/events';
 import { gain } from '../ledger';
 import { unitsNear } from '../world/unitGrid';
+import { TileIndex } from '../world/spatial';
 import { blast, woundUnit } from './soldiers';
 import { SPLASH_EDGE, SPLASH_K, SPLASH_R } from '../config/soldiers';
 
@@ -473,36 +474,41 @@ export function steerPast(
   return steer;
 }
 
-/** units on each tile (tile index -> indices into G.units, ascending), see indexBodies */
-const cells = new Map<number, number[]>();
+/**
+ * the live units filed by the tile they stand on (KAN-209: a flat grid, sim/world/spatial.ts), see
+ * indexBodies: point k is unit bodyOf[k] of G.units
+ */
+const bodyIndex = new TileIndex(MAP_W, MAP_H, 2);
+let bodyX = new Float64Array(64);
+let bodyY = new Float64Array(64);
+let bodyOf = new Int32Array(64);
 
 /** files every unit under its tile; call when positions changed (once per tick, and before separation) */
 export function indexBodies() {
-  cells.clear();
   const us = G.units;
+  if (bodyX.length < us.length) {
+    const cap = Math.max(us.length, bodyX.length * 2);
+    bodyX = new Float64Array(cap);
+    bodyY = new Float64Array(cap);
+    bodyOf = new Int32Array(cap);
+  }
+  let n = 0;
   for (let i = 0; i < us.length; i++) {
     const a = us[i];
     if (a.dead) continue;
-    const k = (a.y | 0) * MAP_W + (a.x | 0);
-    const c = cells.get(k);
-    if (c) c.push(i);
-    else cells.set(k, [i]);
+    bodyX[n] = a.x;
+    bodyY[n] = a.y;
+    bodyOf[n++] = i;
   }
+  bodyIndex.build(bodyX, bodyY, n);
 }
 
 const near: number[] = [];
 
 /** indices of the units on the 3x3 tiles around (x, y), as filed by indexBodies (ascending per tile) */
 export function bodiesNear(x: number, y: number): number[] {
-  near.length = 0;
-  const cx = x | 0;
-  const cy = y | 0;
-  for (let oy = -1; oy <= 1; oy++)
-    for (let ox = -1; ox <= 1; ox++) {
-      const c = cells.get((cy + oy) * MAP_W + cx + ox);
-      if (c) for (const j of c) near.push(j);
-    }
-  return near;
+  // (tiles are keyed y * MAP_W + x: past the map's side the next row's first tile)
+  return bodyIndex.around(x | 0, y | 0, MAP_W, near, bodyOf);
 }
 
 /**
