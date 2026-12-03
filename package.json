@@ -23,7 +23,8 @@
     "check-formatting": "prettier -l \"**/*.{js,ts,json,md,yml,yaml}\"",
     "fix-formatting": "prettier --write \"**/*.{js,ts,json,md,yml,yaml}\"",
     "check-quality": "eslint .",
-    "fix-quality": "eslint . --fix"
+    "fix-quality": "eslint . --fix",
+    "knip": "knip"
   },
   "repository": {
     "type": "git",
@@ -42,6 +43,7 @@
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.1.8",
     "globals": "^16.5.0",
+    "knip": "^6.50.0",
     "lerna": "^8.1.9",
     "prettier": "^3.10.1",
     "typescript": "^6.0.3",

@@ -103,7 +103,7 @@ export function standing(game: Game, u: Unit) {
  * u stands within striking reach of a live unit foe it targets, or (soldier-level melee, core 0.32)
  * one of its soldiers is swinging at a foe soldier
  */
-export function engaged(game: Game, u: Unit) {
+function engaged(game: Game, u: Unit) {
   if (u.dead) return false;
   if (u.sol?.some(s => s.sw >= 0)) return true;
   if (!u.tgt) return false;

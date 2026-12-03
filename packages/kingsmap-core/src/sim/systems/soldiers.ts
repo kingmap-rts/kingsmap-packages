@@ -47,6 +47,8 @@ import {
 import { footprintsRev, shutAt } from '../world/footprints';
 import { BODY } from '../config/buildings';
 import { unitsNear } from '../world/unitGrid';
+import { TileIndex } from '../world/spatial';
+import { MAP_H, MAP_W } from '../config/map';
 import { blowBonus, kill, melee, MELEE_PACE } from './combat';
 import { laneDir, laneSpot, onLanding, overWater, wayOnto } from './bridges';
 import { hostile } from './diplomacy';
@@ -690,12 +692,13 @@ const snapped = new Set<Soldier>();
 const bodies: Soldier[] = [];
 const bodyUnit: Unit[] = [];
 let nBodies = 0;
-/** the bodies in each 1-tile cell (pushBodies): [the pass that filed them, body, body, …]. Kept
- * from pass to pass, never cleared: a list of an older pass counts as empty (KAN-185) */
-const cells = new Map<number, number[]>();
-let cellPass = 0;
 /** the squads already filed (pushBodies) */
 const seen = new Set<Unit>();
+/** where each body stood when it was filed, and the bodies by tile (KAN-209) */
+let bodyX = new Float64Array(64);
+let bodyY = new Float64Array(64);
+const bodyIndex = new TileIndex(MAP_W, MAP_H, 2);
+const around: number[] = [];
 
 /**
  * One tick of soldiers: keep them in step with their units, walk them to their places or to their
@@ -982,26 +985,15 @@ function land(u: Unit, s: Soldier) {
 /** soldiers in fights do not stand inside each other: foes keep BODY_GAP, mates MATE_GAP */
 function pushBodies() {
   nBodies = 0;
-  const pass = ++cellPass;
   seen.clear();
   const add = (u: Unit) => {
     if (seen.has(u) || u.dead) return;
     seen.add(u);
     const sol = u.sol!;
     for (let m = 0; m < sol.length; m++) {
-      const s = sol[m];
       const i = nBodies++;
-      bodies[i] = s;
+      bodies[i] = sol[m];
       bodyUnit[i] = u;
-      const c = (Math.floor(s.y) + 1) * 4096 + Math.floor(s.x) + 1;
-      const l = cells.get(c);
-      if (!l) cells.set(c, [pass, i]);
-      else if (l[0] !== pass) {
-        // (filed in an older pass: written over, cut to this one, never emptied)
-        l[0] = pass;
-        l[1] = i;
-        l.length = 2;
-      } else l.push(i);
     }
   };
   for (let i = 0; i < nFighters; i++) {
@@ -1011,40 +1003,49 @@ function pushBodies() {
       add(e);
     }
   }
-  for (let i = 0; i < nBodies; i++) {
+  const n = nBodies;
+  if (bodyX.length < n) {
+    bodyX = new Float64Array(Math.max(n, bodyX.length * 2));
+    bodyY = new Float64Array(bodyX.length);
+  }
+  for (let i = 0; i < n; i++) {
+    bodyX[i] = bodies[i].x;
+    bodyY[i] = bodies[i].y;
+  }
+  bodyIndex.build(bodyX, bodyY, n);
+  for (let i = 0; i < n; i++) {
     const a = bodies[i];
     const ua = bodyUnit[i];
-    const cx = Math.floor(a.x) + 1;
-    const cy = Math.floor(a.y) + 1;
-    for (let oy = -1; oy <= 1; oy++)
-      for (let ox = -1; ox <= 1; ox++) {
-        const l = cells.get((cy + oy) * 4096 + cx + ox);
-        if (!l || l[0] !== pass) continue;
-        for (let k = 1; k < l.length; k++) {
-          const j = l[k];
-          if (j <= i) continue;
-          const b = bodies[j];
-          const ub = bodyUnit[j];
-          const foes = hostile(ua.owner, ub.owner);
-          const gap = foes ? BODY_GAP : MATE_GAP;
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          if (Math.abs(dx) >= gap || Math.abs(dy) >= gap) continue;
-          const d = vecLen(dx, dy);
-          if (d >= gap) continue;
-          // two soldiers on one spot: they part along a fixed way
-          const ux = d > 1e-6 ? dx / d : 1;
-          const uy = d > 1e-6 ? dy / d : 0;
-          // between foes, one winding up a swing holds his ground and the other gives way (both
-          // give way when both swing); between mates, one facing a foe gives way only a little
-          // (bodies never stand in each other, but nobody shakes under his mates' elbows)
-          let ga = foes ? (a.sw >= 0 ? 0 : 1) : a.fu ? MATE_HOLD : 1;
-          let gb = foes ? (b.sw >= 0 ? 0 : 1) : b.fu ? MATE_HOLD : 1;
-          if (!ga && !gb) ga = gb = 1;
-          const push = ((gap - d) / (ga + gb)) * PUSH_SOFT;
-          if (ga) shove(a, -ux * push * ga, -uy * push * ga);
-          if (gb) shove(b, ux * push * gb, uy * push * gb);
-        }
-      }
+    // (the bodies on the 3 × 3 tiles round where he stands now, by where they stood when filed)
+    for (const j of bodyIndex.around(
+      Math.floor(a.x),
+      Math.floor(a.y),
+      0,
+      around,
+      null,
+    )) {
+      if (j <= i) continue;
+      const b = bodies[j];
+      const ub = bodyUnit[j];
+      const foes = hostile(ua.owner, ub.owner);
+      const gap = foes ? BODY_GAP : MATE_GAP;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      if (Math.abs(dx) >= gap || Math.abs(dy) >= gap) continue;
+      const d = vecLen(dx, dy);
+      if (d >= gap) continue;
+      // two soldiers on one spot: they part along a fixed way
+      const ux = d > 1e-6 ? dx / d : 1;
+      const uy = d > 1e-6 ? dy / d : 0;
+      // between foes, one winding up a swing holds his ground and the other gives way (both
+      // give way when both swing); between mates, one facing a foe gives way only a little
+      // (bodies never stand in each other, but nobody shakes under his mates' elbows)
+      let ga = foes ? (a.sw >= 0 ? 0 : 1) : a.fu ? MATE_HOLD : 1;
+      let gb = foes ? (b.sw >= 0 ? 0 : 1) : b.fu ? MATE_HOLD : 1;
+      if (!ga && !gb) ga = gb = 1;
+      const push = ((gap - d) / (ga + gb)) * PUSH_SOFT;
+      if (ga) shove(a, -ux * push * ga, -uy * push * ga);
+      if (gb) shove(b, ux * push * gb, uy * push * gb);
+    }
   }
 }

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.mjs"]
+    },
+    "packages/kingsmap-core": {
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/kingsmap-protocol": {
+      "project": ["src/**/*.ts"]
+    },
+    "packages/kingsmap-types": {
+      "project": ["src/**/*.ts"]
+    },
+    "packages/kingsmap-tools": {
+      "project": ["src/**/*.ts"]
+    }
+  }
+}

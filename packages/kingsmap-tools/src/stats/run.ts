@@ -11,7 +11,7 @@ export function loadStats(file: string): MatchStats {
   );
 }
 
-export interface MinuteRow {
+interface MinuteRow {
   minute: number;
   seat: number;
   human: boolean;

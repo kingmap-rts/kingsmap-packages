@@ -6,6 +6,7 @@ import { PATH_ROOT, PERKS, ULT_COOLDOWN, nodeCost } from '../config/paths';
 import { ultimateOf } from '../modifiers';
 import { G } from '../state';
 import { hit } from './combat';
+import { unitsNear } from '../world/unitGrid';
 import { hostile } from './diplomacy';
 import { dist, segmentDist } from '../util/geometry';
 import { rand } from '../util/rng';
@@ -21,7 +22,9 @@ export function fireRainTick(dt: number) {
       if (dist(b.x, b.y, z.x, z.y) <= z.r)
         hit(b, 20 * dt, z.owner, z.x, z.y - 3);
     }
-    for (const u of G.units) {
+    // (the units near it, KAN-209: a copy, a blow may look for units near it too)
+    for (const i of unitsNear(z.x, z.y, z.r).slice()) {
+      const u = G.units[i];
       if (u.dead || !hostile(z.owner, u.owner)) continue;
       if (
         Math.abs(u.x - z.x) <= z.r &&

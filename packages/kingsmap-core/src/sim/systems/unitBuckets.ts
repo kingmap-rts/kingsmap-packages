@@ -7,6 +7,7 @@
 import type { Unit } from '../world/types';
 import { MAP_H, MAP_W } from '../config/map';
 import { G } from '../state';
+import { CountingGrid } from '../world/spatial';
 
 const CELL = 4;
 const GW = Math.ceil(MAP_W / CELL);
@@ -21,18 +22,46 @@ const cellY = (y: number) => {
   return c < 0 ? 0 : c >= GH ? GH - 1 : c;
 };
 
+// (one index for every UnitBuckets: the network update makes one per pass and drops it)
+const index = new CountingGrid(CELL, GW, GH);
+let hits = new Int32Array(64);
+/** which UnitBuckets the shared index was last filed for (each has its number) */
+let filedBy = 0;
+let made = 0;
+
 export class UnitBuckets {
-  private readonly at: number[][] = Array.from({ length: GW * GH }, () => []);
   private readonly out: number[] = [];
+  /** the live units' indices, and where each stood when they were filed */
+  private readonly pointOf: Int32Array;
+  private readonly px: Float64Array;
+  private readonly py: Float64Array;
+  private readonly no = ++made;
   readonly units: Unit[];
 
   constructor(units: Unit[] = G.units) {
     this.units = units;
+    // (KAN-209: a flat grid of buckets, sim/world/spatial.ts)
+    let n = 0;
+    for (const u of units) if (!u.dead) n++;
+    this.pointOf = new Int32Array(n);
+    this.px = new Float64Array(n);
+    this.py = new Float64Array(n);
+    n = 0;
     for (let i = 0; i < units.length; i++) {
       const u = units[i];
       if (u.dead) continue;
-      this.at[cellY(u.y) * GW + cellX(u.x)].push(i);
+      this.pointOf[n] = i;
+      this.px[n] = u.x;
+      this.py[n++] = u.y;
     }
+    this.file();
+  }
+
+  private file() {
+    const n = this.pointOf.length;
+    if (hits.length < n) hits = new Int32Array(Math.max(n, hits.length * 2));
+    index.build(this.px, this.py, n);
+    filedBy = this.no;
   }
 
   /**
@@ -40,21 +69,23 @@ export class UnitBuckets {
    * some just outside it: the caller checks); the array is reused by the next query
    */
   inBox(x0: number, y0: number, x1: number, y1: number): number[] {
+    if (filedBy !== this.no) this.file();
     const out = this.out;
-    out.length = 0;
     const cx0 = cellX(x0);
     const cx1 = cellX(x1);
     const cy0 = cellY(y0);
     const cy1 = cellY(y1);
-    let many = 0;
-    for (let cy = cy0; cy <= cy1; cy++)
-      for (let cx = cx0; cx <= cx1; cx++) {
-        const b = this.at[cy * GW + cx];
-        if (!b.length) continue;
-        many++;
-        for (const i of b) out.push(i);
-      }
-    if (many > 1) out.sort((a, b) => a - b);
+    // every live unit in those buckets (an edge bucket reaches beyond the map)
+    const m = index.box(
+      cx0 === 0 ? -Infinity : cx0 * CELL,
+      cy0 === 0 ? -Infinity : cy0 * CELL,
+      cx1 === GW - 1 ? Infinity : (cx1 + 1) * CELL,
+      cy1 === GH - 1 ? Infinity : (cy1 + 1) * CELL,
+      hits,
+    );
+    const pointOf = this.pointOf;
+    for (let j = 0; j < m; j++) out[j] = pointOf[hits[j]];
+    out.length = m;
     return out;
   }
 
