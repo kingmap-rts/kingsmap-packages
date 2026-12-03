@@ -4,7 +4,10 @@
 // on a move order): pushed straight apart, each undid the other's step until one of them looked for
 // its way again two seconds later.
 import { describe, expect, it } from 'vitest';
+import { MapKind } from '@kingmap-rts/kingsmap-types';
 import { createGame } from '../src/index';
+import { MAP_H, MAP_W } from '../src/sim/config/map';
+import { UNITS } from '../src/sim/config/units';
 import { blankMap } from './support/blank';
 import { addUnit } from '../src/sim/world/entities';
 import type { Unit } from '../src/sim/world/types';
@@ -84,5 +87,73 @@ describe('a long march never stands still (KAN-198)', () => {
     game.apply(0, { t: 'move', ids: [a.id], x: 80.5, y: 40.5, mode: 'move' });
     game.apply(0, { t: 'move', ids: [b.id], x: 20.5, y: 40.5, mode: 'move' });
     expect(longestStand(game, [a, b], 90)).toBeLessThan(3);
+  });
+
+  it('after a long order on a generated map, the start army keeps its pace (and so do its soldiers)', () => {
+    let slow = 0;
+    for (const [map, seed, dir] of [
+      [MapKind.Continent, 1, 0],
+      [MapKind.Continent, 2, 3],
+      [MapKind.Archipelago, 3, 5],
+      [MapKind.Ridge, 4, 6],
+    ] as const) {
+      const game = createGame({
+        seed,
+        map,
+        headless: true,
+        humans: { 0: 'me' },
+      });
+      const G = game.world;
+      for (let i = 0; i < 30; i++) game.step();
+      const us = G.units.filter(
+        u =>
+          u.owner === 0 &&
+          !u.dead &&
+          u.type !== 'wagon' &&
+          u.type !== 'builder',
+      );
+      const hq = G.players[0].hq;
+      const gx = Math.max(
+        3,
+        Math.min(MAP_W - 3, hq.x + [35, 0, -35, 0, 25, -25, 25, -25][dir]),
+      );
+      const gy = Math.max(
+        3,
+        Math.min(MAP_H - 3, hq.y + [0, 35, 0, -35, 25, 25, -25, -25][dir]),
+      );
+      game.apply(0, {
+        t: 'move',
+        ids: us.map(u => u.id),
+        x: gx,
+        y: gy,
+        mode: 'move',
+      });
+      const at = new Map(
+        us.map(u => [
+          u.id,
+          [u.x, u.y, ...(u.sol ?? []).flatMap(s => [s.x, s.y])],
+        ]),
+      );
+      // the first 4 s after the order, when the stop was seen
+      for (let i = 0; i < 40; i++) {
+        game.step();
+        for (const u of us) {
+          const was = at.get(u.id)!;
+          const now = [u.x, u.y, ...(u.sol ?? []).flatMap(s => [s.x, s.y])];
+          at.set(u.id, now);
+          const pace = UNITS[u.type].speed * u.gsp * 0.1;
+          const on =
+            !!u.end && Math.hypot(u.x - u.end[0], u.y - u.end[1]) > 1.5;
+          if (!on || u.tgt || now.length !== was.length) continue;
+          for (let k = 0; k < now.length; k += 2)
+            if (
+              Math.hypot(now[k] - was[k], now[k + 1] - was[k + 1]) <
+              pace * 0.3
+            )
+              slow++;
+        }
+      }
+    }
+    expect(slow).toBe(0);
   });
 });
