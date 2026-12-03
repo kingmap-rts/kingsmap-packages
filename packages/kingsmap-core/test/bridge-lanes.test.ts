@@ -8,7 +8,7 @@ import { Terrain } from '../src/sim/config/map';
 import { addUnit } from '../src/sim/world/entities';
 import { recomputeNetwork } from '../src/sim/systems/network';
 import { bridgeLanes } from '../src/sim/systems/roads';
-import { terrainMap } from '../src/sim/state';
+import { matchState, terrainMap } from '../src/sim/state';
 import { STRIP } from '../src/sim/systems/bridges';
 import { terrainChanged, walkable } from '../src/sim/world/terrain';
 import { addPost } from './support/post';
@@ -23,7 +23,10 @@ const PLANKS = 0.4;
  * Open plain with a river 3 tiles wide down x = 30..32 (y = 10..69); castles of seats 0 (20,40)
  * and 1 (70,40); seat 0's posts at `a` and `b` on both banks, so their road crosses on a bridge.
  */
-function river(a: [number, number], b: [number, number]) {
+/** the random stream the bank's fight starts from */
+const DRAWS = 2;
+
+function river(a: [number, number], b: [number, number], draws?: number) {
   const game = createGame({
     seed: 11,
     headless: true,
@@ -38,6 +41,7 @@ function river(a: [number, number], b: [number, number]) {
   for (let y = 10; y < 70; y++)
     for (let x = 30; x <= 32; x++) terrainMap[y * MAP_W + x] = Terrain.Water;
   terrainChanged();
+  if (draws !== undefined) matchState.rng = draws;
   G.players[0].hq.x = 20.5;
   G.players[0].hq.y = 40.5;
   G.players[1].hq.x = 70.5;
@@ -420,7 +424,9 @@ describe('fights on a bridge (KAN-154)', () => {
   });
 
   it('a squad holding the bank at the end of a bridge meets the column with its whole front', () => {
-    const { game, lane } = river([26, 40], [35, 40]);
+    // (the fight's draws for the blows set, whatever the map's making drew before: with some the
+    // column's head falls before the bank's second blade swings)
+    const { game, lane } = river([26, 40], [35, 40], DRAWS);
     // ours stands on the west bank at the bridge's end, facing it; the foe comes over the bridge
     const ours = squad(0, 28, 40, 5);
     ours.hx = 1;

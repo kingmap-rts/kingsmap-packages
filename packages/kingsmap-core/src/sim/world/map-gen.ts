@@ -96,6 +96,8 @@ export const VALLEY_R = 0.24;
 export const SEA_R = 0.42;
 /** the band of the inland map's mana fields (between the sea and the castles), centre oval units */
 const INLAND_FIELDS: readonly [number, number] = [0.5, 0.66];
+/** how far the inland sea's shore wanders in and out of its oval, centre oval units */
+const SEA_RAGGED = 0.8;
 /** islands: a stepping stone every this many tiles along the ways between castles */
 const STONE_STEP = 6;
 
@@ -115,6 +117,11 @@ let F: Field = newField();
 
 /** field units a unit of the noise is worth across an edge (a coast ramps over about half a tile) */
 const NOISE_GAIN = 100000;
+/** how much a crease of the noise adds to (or takes off) the height where peaks rise */
+const CRAGS = 0.09;
+/** the random grain fields lie at least this far from every castle, tiles (a farm's distance,
+ * genSites) */
+const FARM_OFF = 11;
 /** half the width of a carved way (castle to castle, to the middle), tiles */
 const WAY_HALF = 1.6;
 
@@ -147,12 +154,72 @@ const FIELD_HALF_V = ramp(0);
 
 const syncAll = () => sync(0, 0, MAP_W - 1, MAP_H - 1);
 
-/** a disc of plain land (an island, a clearing): no water, peak (or forest) in it */
-function plainDisc(x0: number, y0: number, r: number, forest = false) {
+/**
+ * A coast's own wobble at (x, y), 0..1 (KAN-169): how far a stamped shape (an island, a castle's
+ * clearing, a carved way) reaches past its own outline there, so its edge is a coast and not a
+ * circle - bays and capes a few tiles across, finer notches, and a crease (a sharp point, a straight
+ * rocky stretch) here and there. A shape only ever grows by it: what it guarantees stays.
+ */
+function jag(X: number, Y: number) {
+  const s = (matchState.seed % 10000) + 71;
+  // (on turned axes, as height)
+  const x = X * 0.6 - Y * 0.8;
+  const y = X * 0.8 + Y * 0.6;
+  const bays = fbm(x / 4.5, y / 4.5, s, 3);
+  const notches = fbm(x / 1.6, y / 1.6, s + 5, 2);
+  const crease = 1 - Math.abs(2 * fbm(x / 7, y / 7, s + 9, 2) - 1);
+  const v = 0.55 * bays + 0.15 * notches + 0.3 * crease * crease;
+  return Math.max(0, Math.min(1, (v - 0.33) / 0.3));
+}
+/** how far an island or a clearing grows past its disc, at most, tiles */
+const ISLAND_GROW = 3;
+/** and a carved way past its half-width */
+const WAY_GROW = 2.4;
+const growBy = (most: number) => (x: number, y: number) => jag(x, y) * most;
+
+/**
+ * The noise the land's height is read from: fractal noise with its own coordinates bent by a
+ * coarser one (domain warping), so the coasts wind into bays, inlets and long capes rather than
+ * round blobs, ragged at the map's scale and smooth close up
+ */
+function height(X: number, Y: number, scale: number, s: number) {
+  // (read on axes turned by about 37 degrees: value noise keeps a little of its lattice's grain,
+  // and an iso-line along a lattice row came out as a long straight shore)
+  const x = X * 0.8 - Y * 0.6;
+  const y = X * 0.6 + Y * 0.8;
+  const wx = (fbm(x / 17, y / 17, s + 13, 3) - 0.5) * WARP;
+  const wy = (fbm(x / 17, y / 17, s + 29, 3) - 0.5) * WARP;
+  // (and a fine layer of its own: small lakes notched, not ellipses)
+  return (
+    fbm(x / scale + wx, y / scale + wy, s, 5) +
+    (fbm(x / 2.6, y / 2.6, s + 57, 2) - 0.5) * DETAIL
+  );
+}
+/** how much the fine layer adds to the height either way */
+const DETAIL = 0.07;
+/** how far the warp bends the height's coordinates (in its own units: tiles / scale) */
+const WARP = 2.2;
+
+/**
+ * A disc of plain land (an island, a clearing): no water, peak (or forest) in it. Its coast wobbles
+ * (jag): out past the disc, so all of it stays land, or, for a stepping stone (`stone`), in and out
+ * round it, so it keeps its size and the water between stones stays a bridge's span.
+ */
+function plainDisc(
+  x0: number,
+  y0: number,
+  r: number,
+  forest = false,
+  stone = false,
+) {
   // (the tiles' disc it stood for: every tile whose middle lies within sqrt(r² + 1))
   const R = Math.sqrt(r * r + 1) + 0.3;
-  cutDisc(W, x0 + 0.5, y0 + 0.5, R);
-  cutDisc(M, x0 + 0.5, y0 + 0.5, R);
+  const most = Math.min(ISLAND_GROW, r * 0.6);
+  const g = stone
+    ? (x: number, y: number) => (jag(x, y) - 0.5) * most
+    : growBy(most);
+  cutDisc(W, x0 + 0.5, y0 + 0.5, R, g, most);
+  cutDisc(M, x0 + 0.5, y0 + 0.5, R, g, most);
   if (forest) cutDisc(F, x0 + 0.5, y0 + 0.5, R);
   sync(x0 - R - 1, y0 - R - 1, x0 + R + 1, y0 + R + 1);
 }
@@ -170,26 +237,28 @@ const TILE_R = 0.62;
 function baseFields(kind: MapKind, s: number) {
   eachNode(0, 0, MAP_W, MAP_H, (k, x, y) => {
     // (the noise is read where the tile codes used to read it, at a tile's corner: the same scale)
-    const f = fbm(x / 6 + 50, y / 6 + 50, s + 7);
+    const f = height(x + 300, y + 300, 6, s + 7);
     let wet: number;
     let high: number;
     let h: number;
     let woods: number;
     if (kind === MapKind.Archipelago) {
       // smaller, sparser land: islands rise where the noise is high
-      h = fbm(x / 7, y / 7, s);
-      wet = 0.56;
-      high = 0.74;
-      woods = 0.58;
+      h = height(x, y, 7, s);
+      wet = 0.588;
+      high = 0.755;
+      woods = 0.54;
     } else {
-      h = fbm(x / 10, y / 10, s);
+      h = height(x, y, 10, s);
       // the other kinds keep fewer lakes and peaks of their own: their shape is the obstacle
-      wet = kind === MapKind.Continent ? 0.37 : 0.3;
-      high = kind === MapKind.Continent ? 0.66 : 0.72;
-      woods = 0.56;
+      wet = kind === MapKind.Continent ? 0.39 : 0.31;
+      high = kind === MapKind.Continent ? 0.668 : 0.728;
+      woods = 0.553;
     }
     W[k] = level(wet - h, NOISE_GAIN);
-    M[k] = level(h - high, NOISE_GAIN);
+    // (the peaks' outline creased: rocky ridges and spurs, not soft blobs)
+    const crest = 1 - Math.abs(2 * fbm(x / 5, y / 5, s + 41, 3) - 1);
+    M[k] = level(h - high + (crest - 0.5) * CRAGS, NOISE_GAIN);
     // forest only on the land
     F[k] = Math.min(
       level(f - woods, NOISE_GAIN),
@@ -198,6 +267,14 @@ function baseFields(kind: MapKind, s: number) {
     );
   });
 }
+
+/** how far a mountain wall's flank at (x, y) stands out past (or a little in from) WALL_HALF,
+ * tiles: a ragged, rocky edge (jag), each flank its own (`side`: which side of the middle line) */
+const wallRag = (x: number, y: number, side: number) =>
+  jag(x + (side < 0 ? 0 : 500), y) * (WALL_OUT + WALL_IN) - WALL_IN;
+/** the most a wall's flank stands out, and in: it stays 2 * (WALL_HALF - WALL_IN) tiles thick */
+const WALL_OUT = 1.6;
+const WALL_IN = 0.25;
 
 /** the shape laid over the map after the castles' ways are carved */
 function shape(kind: MapKind, starts: Tile[]) {
@@ -221,8 +298,8 @@ function shape(kind: MapKind, starts: Tile[]) {
       const bx = cx + 2 * detSin(y / 8 + phase);
       const by = cy + 2 * detCos(x / 10 + phase);
       let wall = Math.max(
-        WALL_HALF - Math.abs(x - bx),
-        WALL_HALF - Math.abs(y - by),
+        WALL_HALF + wallRag(x, y, x - bx) - Math.abs(x - bx),
+        WALL_HALF + wallRag(x, y, y - by) - Math.abs(y - by),
       );
       // the passes: no wall within 1.5 tiles of a pass's line, and no peak of the noise's own in
       // its way across the wall's band either (open ground through)
@@ -258,7 +335,7 @@ function shape(kind: MapKind, starts: Tile[]) {
     const phase = (matchState.seed % 628) / 100;
     eachNode(0, 0, MAP_W, MAP_H, (k, x, y) => {
       const bx = cx + 2.5 * detSin(y / 8 + phase);
-      let wall = WALL_HALF - Math.abs(x - bx);
+      let wall = WALL_HALF + wallRag(x, y, x - bx) - Math.abs(x - bx);
       let pass = -1e9;
       for (const p of passes) pass = Math.max(pass, 1.5 - Math.abs(y - p));
       if (pass > 0 && Math.abs(x - bx) <= WALL_HALF + 4.5) {
@@ -278,9 +355,13 @@ function shape(kind: MapKind, starts: Tile[]) {
   } else if (kind === MapKind.Inland) {
     // an inland sea in the middle, its shore ragged
     eachNode(0, 0, MAP_W, MAP_H, (k, x, y) => {
+      // (bays and capes at a few scales, its outline bent like the coasts')
       const r =
         centreDist(x, y) +
-        (fbm(x / 5, y / 5, matchState.seed % 613) - 0.5) * 0.12;
+        (height(x, y, 16, matchState.seed % 613) - 0.5) * SEA_RAGGED +
+        (height(x, y, 6, (matchState.seed % 613) + 3) - 0.5) *
+          SEA_RAGGED *
+          0.35;
       const v = ramp((SEA_R - r) * cx);
       if (v > W[k]) W[k] = v;
     });
@@ -325,8 +406,28 @@ export function genMap(kind: MapKind = MapKind.Continent) {
   }
   /** a way of open ground between two tiles' middles: no water or peaks along it */
   const carve = (x0: number, y0: number, x1: number, y1: number) => {
-    cutCapsule(W, x0 + 0.5, y0 + 0.5, x1 + 0.5, y1 + 0.5, WAY_HALF);
-    cutCapsule(M, x0 + 0.5, y0 + 0.5, x1 + 0.5, y1 + 0.5, WAY_HALF);
+    // (its banks wobble out past its half-width: an isthmus, not a canal's straight sides)
+    const g = growBy(WAY_GROW);
+    cutCapsule(
+      W,
+      x0 + 0.5,
+      y0 + 0.5,
+      x1 + 0.5,
+      y1 + 0.5,
+      WAY_HALF,
+      g,
+      WAY_GROW,
+    );
+    cutCapsule(
+      M,
+      x0 + 0.5,
+      y0 + 0.5,
+      x1 + 0.5,
+      y1 + 0.5,
+      WAY_HALF,
+      g,
+      WAY_GROW,
+    );
     sync(
       Math.min(x0, x1) - 3,
       Math.min(y0, y1) - 3,
@@ -342,6 +443,8 @@ export function genMap(kind: MapKind = MapKind.Continent) {
         Math.round(x0 + ((x1 - x0) * i) / n),
         Math.round(y0 + ((y1 - y0) * i) / n),
         2,
+        false,
+        true,
       );
   };
   const way = kind === MapKind.Archipelago ? stones : carve;
@@ -370,6 +473,9 @@ export function genMap(kind: MapKind = MapKind.Continent) {
   if (kind !== MapKind.Continent) shape(kind, starts);
   // a grain patch never lies under a peak's picture: a castle's own field levels the mountains
   // there (as the start's clearing does), the other fields skip those tiles (and water and mountain)
+  // (a castle's own grain field is never laid over by a later patch wandering near: every castle
+  // keeps its field, KAN-169)
+  const kept = new Set<number>();
   const patch = (
     x: number,
     y: number,
@@ -378,7 +484,7 @@ export function genMap(kind: MapKind = MapKind.Continent) {
     level = false,
   ) => {
     for (let i = 0; i < n; i++) {
-      if (inBounds(x, y)) {
+      if (inBounds(x, y) && !kept.has(tileIndex(x, y))) {
         const k = tileIndex(x, y);
         if (kind === 'forest') {
           addDisc(F, x + 0.5, y + 0.5, TILE_R);
@@ -391,7 +497,10 @@ export function genMap(kind: MapKind = MapKind.Continent) {
             terrainMap[k] !== Terrain.Mountain &&
             clearOfPeaks(x, y))
         ) {
-          if (level) levelPeaks(x, y);
+          if (level) {
+            levelPeaks(x, y);
+            kept.add(k);
+          }
           clearTile(x, y, ['w', 'm', 'f']);
           depositMap[k] =
             kind === 'ore'
@@ -408,8 +517,11 @@ export function genMap(kind: MapKind = MapKind.Continent) {
   for (const [sx, sy] of starts) {
     // the start's clearing: open ground, nothing on it
     const R = Math.sqrt(17) + 0.4;
-    cutDisc(W, sx + 0.5, sy + 0.5, R);
-    cutDisc(M, sx + 0.5, sy + 0.5, R);
+    // (its shore wobbles out past the disc: a castle by the water stands on a coast, not in a
+    // round bay of land; the forest is cut to the disc)
+    const g = growBy(ISLAND_GROW);
+    cutDisc(W, sx + 0.5, sy + 0.5, R, g, ISLAND_GROW);
+    cutDisc(M, sx + 0.5, sy + 0.5, R, g, ISLAND_GROW);
     cutDisc(F, sx + 0.5, sy + 0.5, R);
     sync(sx - 6, sy - 6, sx + 6, sy + 6);
     for (let dy = -4; dy <= 4; dy++)
@@ -440,7 +552,11 @@ export function genMap(kind: MapKind = MapKind.Continent) {
   for (let t = 0; t < 1500 && k < 42; t++) {
     const x = randomInt(2, MAP_W - 3);
     const y = randomInt(2, MAP_H - 3);
-    if (terrainMap[tileIndex(x, y)] === Terrain.Plain && farFromStarts(x, y)) {
+    // (as far out as a farm may stand: a field nearer a castle is its own land's, no site's)
+    if (
+      terrainMap[tileIndex(x, y)] === Terrain.Plain &&
+      starts.every(([a, b]) => dist(a, b, x, y) >= FARM_OFF)
+    ) {
       patch(x, y, 'grain', randomInt(4, 6));
       k++;
     }
@@ -496,12 +612,17 @@ export function genMap(kind: MapKind = MapKind.Continent) {
   syncAll();
   // no land joined only across a corner of water in the tile codes (KAN-136): the water there is
   // opened in the field too
-  openDiagonals((x, y) => {
-    cutDisc(W, x + 0.5, y + 0.5, TILE_R);
-    cutDisc(M, x + 0.5, y + 0.5, TILE_R);
-  });
-  // (and once more: opening a corner may leave a sliver of its own)
-  tidyWater(W, M);
+  // (and tidied once more: opening a corner may leave a sliver of its own, and the tidying may
+  // join two pieces of land across a corner again; a few rounds settle it, the corners last)
+  for (let round = 0; ; round++) {
+    const opened = openDiagonals((x, y) => {
+      cutDisc(W, x + 0.5, y + 0.5, TILE_R);
+      cutDisc(M, x + 0.5, y + 0.5, TILE_R);
+    });
+    if (!opened || round === 3) break;
+    tidyWater(W, M);
+    syncAll();
+  }
   syncAll();
   // the simulation and the painted map take the generator's own shapes for these codes
   giveFields(terrainMap, { water: W, mountain: M, forest: F });

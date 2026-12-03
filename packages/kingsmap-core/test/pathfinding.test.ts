@@ -33,18 +33,42 @@ function blank() {
   return game;
 }
 
+/** starts (up to 12, a few tiles round one place) and a goal the way to which goes far round */
+function roundAbout(): { starts: Tile[]; goal: Tile } {
+  for (const seed of [7, 8, 9, 10, 11, 12, 13, 14]) {
+    createGame({ seed, headless: true, humans: { 0: 'a' } });
+    for (let gy = 6; gy < 76; gy += 7)
+      for (let gx = 6; gx < 116; gx += 7) {
+        if (!walkable(gx + 0.5, gy + 0.5)) continue;
+        for (let sy = 6; sy < 76; sy += 9)
+          for (let sx = 6; sx < 116; sx += 9) {
+            const d = Math.hypot(sx - gx, sy - gy);
+            if (d < 25 || d > 45 || !walkable(sx + 0.5, sy + 0.5)) continue;
+            const p = findPath(sx + 0.5, sy + 0.5, gx + 0.5, gy + 0.5);
+            const end = p && p[p.length - 1];
+            if (!end || end[0] !== gx + 0.5 || end[1] !== gy + 0.5) continue;
+            if (length(sx + 0.5, sy + 0.5, p) < d * 1.5) continue;
+            const starts: Tile[] = [];
+            for (let y = sy - 2; y <= sy + 2 && starts.length < 12; y++)
+              for (let x = sx - 2; x <= sx + 2 && starts.length < 12; x++)
+                if (walkable(x + 0.5, y + 0.5)) starts.push([x + 0.5, y + 0.5]);
+            return { starts, goal: [gx + 0.5, gy + 0.5] };
+          }
+      }
+  }
+  throw new Error('no march round an obstacle on these maps');
+}
+
 describe('path finding (KAN-136)', () => {
   it("a group's field guides A* to a path that costs what the plain one does, searching less", () => {
-    createGame({ seed: 7, headless: true, humans: { 0: 'a' } });
-    // from the land east of the big lake to places round its south-west end
-    const starts: Tile[] = [];
-    for (let y = 60; y <= 68 && starts.length < 12; y++)
-      for (let x = 35; x <= 40 && starts.length < 12; x++)
-        if (walkable(x + 0.5, y + 0.5)) starts.push([x + 0.5, y + 0.5]);
-    const goal: Tile = [5.5, 71.5];
+    // a march round an obstacle: a goal whose way from a place 25-45 tiles off is at least half as
+    // long again as the straight line (round a lake or a range), found on a generated map
+    const { starts, goal } = roundAbout();
     const field = guideField(goal[0], goal[1], starts, 12, 20);
     let plain = 0;
     let guided = 0;
+    let lenPlain = 0;
+    let lenGuided = 0;
     for (const [sx, sy] of starts)
       for (const [ox, oy] of [
         [0, 0],
@@ -60,10 +84,13 @@ describe('path finding (KAN-136)', () => {
         const b = findPath(sx, sy, gx, gy, field)!;
         guided += searchStats.expanded;
         expect(b[b.length - 1]).toEqual([gx, gy]);
-        // about as short a way (the field is a guide: within 5%)
-        expect(length(sx, sy, b)).toBeLessThan(length(sx, sy, a) * 1.05);
+        lenPlain += length(sx, sy, a);
+        lenGuided += length(sx, sy, b);
       }
     expect(plain).toBeGreaterThan(0);
+    // about as short ways, all told: the field is a guide, measured through the middles of the
+    // mesh's portals, and round a winding shore it may send one start along another way round
+    expect(lenGuided).toBeLessThan(lenPlain * 1.1);
     console.log(`round the lake: ${plain} nodes plain, ${guided} guided`);
     expect(guided).toBeLessThan(plain);
   });

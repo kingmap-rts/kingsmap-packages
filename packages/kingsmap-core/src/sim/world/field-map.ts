@@ -47,12 +47,27 @@ export function eachNode(
     for (let X = X0; X <= X1; X++) fn(Y * N + X, X / FIELD_SUB, Y / FIELD_SUB);
 }
 
-/** clears a disc (centre and radius in tiles) out of the field: nothing of it inside */
-export function cutDisc(f: Field, cx: number, cy: number, r: number) {
-  const e = r + RAMP;
+/** how far a shape's edge reaches past its radius at (x, y), tiles (a coast's own wobble) */
+export type Grow = (x: number, y: number) => number;
+const none: Grow = () => 0;
+
+/**
+ * clears a disc (centre and radius in tiles) out of the field: nothing of it inside. `grow` (up to
+ * `most` tiles) pushes its edge out, so it is a coast round the disc, never inside it.
+ */
+export function cutDisc(
+  f: Field,
+  cx: number,
+  cy: number,
+  r: number,
+  grow: Grow = none,
+  most = 0,
+) {
+  const e = r + most + RAMP;
   eachNode(cx - e, cy - e, cx + e, cy + e, (k, x, y) => {
     const d = Math.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
-    const v = ramp(d - r);
+    if (d > e) return;
+    const v = ramp(d - r - grow(x, y));
     if (v < f[k]) f[k] = v;
   });
 }
@@ -86,7 +101,7 @@ export function segDist(
   return Math.sqrt(qx * qx + qy * qy);
 }
 
-/** clears a capsule (a segment grown by r tiles) out of the field */
+/** clears a capsule (a segment grown by r tiles, and by `grow` up to `most` more) out of the field */
 export function cutCapsule(
   f: Field,
   ax: number,
@@ -94,15 +109,19 @@ export function cutCapsule(
   bx: number,
   by: number,
   r: number,
+  grow: Grow = none,
+  most = 0,
 ) {
-  const e = r + RAMP;
+  const e = r + most + RAMP;
   eachNode(
     Math.min(ax, bx) - e,
     Math.min(ay, by) - e,
     Math.max(ax, bx) + e,
     Math.max(ay, by) + e,
     (k, x, y) => {
-      const v = ramp(segDist(x, y, ax, ay, bx, by) - r);
+      const d = segDist(x, y, ax, ay, bx, by);
+      if (d > e) return;
+      const v = ramp(d - r - grow(x, y));
       if (v < f[k]) f[k] = v;
     },
   );

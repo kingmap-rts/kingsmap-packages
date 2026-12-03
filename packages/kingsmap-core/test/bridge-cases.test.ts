@@ -749,11 +749,18 @@ describe('bridges of generated maps can be walked from both ends (KAN-166)', () 
     for (const seed of [3, 8])
       it(`${map}, seed ${seed}: a squad crosses every bridge both ways`, () => {
         const game = createGame({ seed, headless: true, humans: {}, map });
-        for (let i = 0; i < 1500; i++) game.step();
+        const bridged = () =>
+          G.links.filter(l =>
+            bridgeLanes(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y).some(
+              () => true,
+            ),
+          );
+        // (the bots play until a few roads have bridges: on a map whose castles have land enough
+        // round them that comes later)
+        for (let i = 0; i < 4000 && (i < 1500 || bridged().length < 2); i++)
+          game.step();
         let bridges = 0;
-        const links = G.links.filter(l =>
-          bridgeLanes(terrainMap, l.a.x, l.a.y, l.b.x, l.b.y).some(() => true),
-        );
+        const links = bridged();
         const allLanes = links.flatMap(lanesOf);
         for (const l of links.slice(0, 6))
           for (const L of lanesOf(l)) {

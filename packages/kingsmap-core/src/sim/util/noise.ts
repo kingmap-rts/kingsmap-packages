@@ -25,12 +25,13 @@ export function valueNoise(x: number, y: number, s: number) {
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
-export function fbm(x: number, y: number, s: number) {
+/** fractal value noise: `octaves` layers, each twice as fine and half as strong (0..1) */
+export function fbm(x: number, y: number, s: number, octaves = 4) {
   let t = 0;
   let a = 1;
   let f = 1;
   let sum = 0;
-  for (let o = 0; o < 4; o++) {
+  for (let o = 0; o < octaves; o++) {
     t += valueNoise(x * f, y * f, s + o * 101) * a;
     sum += a;
     a *= 0.5;

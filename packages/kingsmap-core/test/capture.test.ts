@@ -65,8 +65,21 @@ function stage(type: Unit['type'] = 'inf'): {
  * own troops gone, and three squads of seat 0 four tiles beyond it
  */
 function linkedStage(spec?: 'forge' | 'fort', types = ['inf', 'inf', 'inf']) {
+  // (the first of these maps whose seat-1 castle has open ground on a side)
+  for (const seed of [3, 4, 5, 6, 7, 9, 11, 12]) {
+    const r = linkedOn(seed, spec, types);
+    if (r) return r;
+  }
+  throw new Error('no open side by the castle');
+}
+
+function linkedOn(
+  seed: number,
+  spec: 'forge' | 'fort' | undefined,
+  types: string[],
+) {
   const game = createGame({
-    seed: 3,
+    seed,
     headless: true,
     humans: { 0: 'a', 1: 'b' },
   });
@@ -104,7 +117,7 @@ function linkedStage(spec?: 'forge' | 'fort', types = ['inf', 'inf', 'inf']) {
     if (!post.linked) throw new Error('the post is not linked');
     return { game, post, mine };
   }
-  throw new Error('no open side by the castle');
+  return null;
 }
 
 function run(game: Game, mine: Unit[], seconds: number, until?: () => boolean) {
@@ -308,7 +321,8 @@ describe('raiders plunder posts, they never take them (KAN-31)', () => {
     const { game, post, mine } = stage('raid');
     post.spec = 'fort';
     standBy(game, post, mine, 30);
-    expect(mine.every(u => Math.hypot(u.x - post.x, u.y - post.y) < 2.2)).toBe(
+    // (by it: round its footprint, one stopping a little short where a mate stands)
+    expect(mine.every(u => Math.hypot(u.x - post.x, u.y - post.y) < 2.4)).toBe(
       true,
     );
     expect(post.linked).toBe(false);

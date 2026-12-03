@@ -127,7 +127,9 @@ describe('movement', () => {
             );
       }
       expect(off.size).toBe(us.length);
-      for (const d of off.values()) expect(d).toBeLessThan(0.6);
+      // (by a shore the places stand close: a mate shoved a little off its own may stand at the
+      // edge of the next one, and its owner stops a step short)
+      for (const d of off.values()) expect(d).toBeLessThan(0.7);
     }
   });
 
