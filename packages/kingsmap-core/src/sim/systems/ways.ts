@@ -23,7 +23,7 @@ import {
 } from '../world/navmesh';
 import { openLine } from '../world/terrain';
 import { BODY } from '../config/buildings';
-import { footprintsRev, shutAt } from '../world/footprints';
+import { footprintsRev, inShutYard, shutAt } from '../world/footprints';
 import { laneGeometry, onStrip } from './bridges';
 import { roadRoute } from './roads';
 
@@ -264,6 +264,8 @@ function build(prev?: Ways): Ways {
         prev = -1;
         continue;
       }
+      // (a point in a yard that is no way through: kept off the open ground below, KAN-213)
+      if (inShutYard(px, py)) shut.push(-2 - i / 2);
       const cur = node(px, py, r.at[i / 2]);
       if (prev >= 0 && r.walk[i / 2 - 1]) join(prev, cur);
       prev = cur;
@@ -355,12 +357,25 @@ function build(prev?: Ways): Ways {
           );
     laneNodes.push(a, b, t0, t1);
   }
+  // a road node in the yard of a post no bridge starts by (a road's end, or its way through)
+  // joins no piece: troops get on and off a road outside the yard, never walk into a post by its
+  // road and out again (KAN-213). The ends of a bridge's lanes and landings stay joined.
+  const yard = new Uint8Array(x.length);
+  const keep = new Set([
+    ...laneNodes.filter((_, k) => k % 4 < 2),
+    ...landNodes,
+  ]);
+  for (let i = 0; i < x.length; i++)
+    if (!keep.has(i) && inShutYard(x[i], y[i])) {
+      yard[i] = 1;
+      poly[i] = -1;
+    }
   // a node off the mesh (on a bridge's planks, or on a road hugging the shore) joins the piece
   // nearest to it that it sees straight: where the planks meet the land, the way off them
   // (by the node's place, per mesh and bridges' lanes: the answer depends on nothing else)
   const attached = attachedNow(m);
   for (let i = 0; i < x.length; i++) {
-    if (poly[i] >= 0) continue;
+    if (poly[i] >= 0 || yard[i]) continue;
     const key = x[i] + ',' + y[i];
     let id = attached.get(key);
     if (id === undefined) {
@@ -541,6 +556,7 @@ function shutNow(m: object): string {
     shut.push(-1);
     for (let i = 0; i < r.pts.length; i += 2)
       if (shutAt(r.pts[i], r.pts[i + 1], BODY)) shut.push(i / 2);
+      else if (inShutYard(r.pts[i], r.pts[i + 1])) shut.push(-2 - i / 2);
   }
   return shut.join();
 }

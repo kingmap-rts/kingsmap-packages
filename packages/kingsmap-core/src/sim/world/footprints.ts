@@ -8,8 +8,9 @@
 import type { Building } from './types';
 import { BODY, CLEARING, FOOTPRINT } from '../config/buildings';
 import { G, matchState, terrainMap } from '../state';
-import { roadRoute } from '../systems/roads';
-import { sq } from '../util/geometry';
+import { bridgeLanes, roadRoute } from '../systems/roads';
+import { detCos, detSin, sq } from '../util/geometry';
+import { NAV_R, navOf, sampleClear } from './navmesh';
 
 /** a building's footprint radius, tiles (a post's by its specialisation) */
 export const footprint = (b: Building) =>
@@ -264,29 +265,95 @@ const GATE_HALF = 0.45;
 
 /** each building's gates: the bits of its roads inside its footprint (x0, y0, x1, y1 each) */
 let gates = new Map<Building, number[]>();
+/** the buildings whose yard is a way through (yardIsWay), found with their gates */
+let throughYard = new Set<Building>();
 let gatesFor = '';
 
+/** a road's bridge starts by its post when a lane's end lies within this much past the post's
+ * footprint and a body's room, tiles (a lane runs on 0.8 onto the land: roads.ts, LANDING) */
+const BRIDGE_BY = 1.2;
+
+/**
+ * Does the bridge of a road from building b start right by it (a lane's end within BRIDGE_BY past
+ * R of its centre): a post on the shore, whose yard may be the only way onto the planks
+ */
+function bridgeBy(
+  b: Building,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  R: number,
+) {
+  const ls = bridgeLanes(terrainMap, ax, ay, bx, by);
+  const reach = sq(R + BRIDGE_BY);
+  for (let i = 0; i < ls.length; i += 2)
+    if (sq(ls[i] - b.x) + sq(ls[i + 1] - b.y) <= reach) return true;
+  return false;
+}
+
+/** points round a ring, cos and sin each (worked out once, deterministic) */
+const RING: readonly (readonly [number, number])[] = Array.from(
+  { length: 24 },
+  (_, k) => [detCos((k * Math.PI) / 12), detSin((k * Math.PI) / 12)] as const,
+);
+
+/**
+ * Does building b plug a passage: round its footprint, a body's room out (R), the ground breaks
+ * into two or more stretches (a post across a neck of land, between a lake and a mountain), so the
+ * way from one side to the other is through its yard or not near at all
+ */
+function plugs(b: Building, R: number) {
+  const m = navOf(terrainMap);
+  const free = RING.map(
+    ([c, s]) => sampleClear(m, b.x + c * R, b.y + s * R) >= NAV_R - 0.05,
+  );
+  let runs = 0;
+  for (let k = 0; k < free.length; k++)
+    if (free[k] && !free[(k + free.length - 1) % free.length]) runs++;
+  return runs >= 2;
+}
+
+/**
+ * Is building b's yard a way through: a road's bridge starts right by it (on the shore, the planks
+ * may leave the land no room round the yard), or it plugs a passage. Anywhere else troops walk
+ * round a post, never into its yard by a road and out at its back (KAN-213).
+ */
+function yardIsWay(b: Building, R: number) {
+  if (plugs(b, R)) return true;
+  for (const l of G.links)
+    if ((l.a === b || l.b === b) && bridgeBy(b, l.a.x, l.a.y, l.b.x, l.b.y, R))
+      return true;
+  return false;
+}
+
 /** the straight bits of building b's roads from its centre out of its footprint (and BODY beyond),
- * each with its run straight back out the other side */
+ * and, where its yard is a way through (yardIsWay), each one's run straight back out the other side */
 function gatesOf(b: Building): number[] {
   const at = matchState.mapRev + ':' + footprintsRev();
   if (at !== gatesFor) {
     gates = new Map();
+    throughYard = new Set();
     gatesFor = at;
   }
   let g = gates.get(b);
   if (g) return g;
   g = [];
   const R = footprint(b) + BODY + 0.1;
+  const through = yardIsWay(b, R);
+  if (through) throughYard.add(b);
   for (const l of G.links) {
     if (l.a !== b && l.b !== b) continue;
     const route = roadRoute(terrainMap, [l.a.x, l.a.y], [l.b.x, l.b.y]);
     const pts = l.a === b ? route : route.slice().reverse();
-    // and straight on through the yard and out at its back: a road's end is open both ways
-    const dx = pts[1][0] - b.x;
-    const dy = pts[1][1] - b.y;
-    const dl = Math.sqrt(dx * dx + dy * dy) || 1;
-    g.push(b.x, b.y, b.x - (dx / dl) * R * 1.2, b.y - (dy / dl) * R * 1.2);
+    // and straight on through the yard and out at its back, only where the yard is a way through
+    // (yardIsWay): any other road ends in the yard, nobody walks in by it and out at the back
+    if (through) {
+      const dx = pts[1][0] - b.x;
+      const dy = pts[1][1] - b.y;
+      const dl = Math.sqrt(dx * dx + dy * dy) || 1;
+      g.push(b.x, b.y, b.x - (dx / dl) * R * 1.2, b.y - (dy / dl) * R * 1.2);
+    }
     for (let i = 1; i < pts.length; i++) {
       g.push(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
       if (sq(pts[i][0] - b.x) + sq(pts[i][1] - b.y) >= R * R) break;
@@ -294,6 +361,19 @@ function gatesOf(b: Building): number[] {
   }
   gates.set(b, g);
   return g;
+}
+
+/**
+ * Is (x, y) in the yard of a building whose yard is no way through (yardIsWay): inside its
+ * footprint, where a road only passes through or ends. The way-finding joins no road node there to
+ * the open ground round it, so nobody walks into a post by its road and back out again (KAN-213);
+ * a post a bridge starts by, or one across a neck of land, keeps its yard open.
+ */
+export function inShutYard(x: number, y: number) {
+  const b = buildingAt(x, y);
+  if (!b) return false;
+  gatesOf(b);
+  return !throughYard.has(b);
 }
 
 /** what of building b closes ground: its centre, footprint and gates (equal while they stay) */
