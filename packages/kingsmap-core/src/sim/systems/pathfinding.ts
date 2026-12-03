@@ -525,7 +525,10 @@ function search(
   plain: boolean,
   cap: number,
   guide: number,
+  budget = QUICK,
 ): Search | null {
+  const gx0 = gx;
+  const gy0 = gy;
   const m = navOf(terrainMap);
   searchRev = footprintsRev();
   const w = ways();
@@ -537,9 +540,12 @@ function search(
   gx = t.px;
   gy = t.py;
   // the goal on other ground: out of reach, found without a search over all the start's land. A
-  // capped search gives up; else the way goes to the point of the start's ground nearest the goal
-  const c = comps(m, w);
-  if (!s.ids.some(a => t.ids.some(b => c[a] === c[b]))) {
+  // capped search gives up; else the way goes to the point of the start's ground nearest the goal.
+  // (Asked only of a search that did not reach its goal within QUICK nodes: one that did is on the
+  // start's ground, and the table, worked out again on every change of the roads or the buildings,
+  // is spared. KAN-182)
+  const c = budget < Infinity ? null : comps(m, w);
+  if (c && !s.ids.some(a => t.ids.some(b => c[a] === c[b]))) {
     if (cap < Infinity || guide < 0) return null;
     const near = nearestOn(m, w, c, s.ids, gx, gy);
     if (!near) return null;
@@ -585,7 +591,12 @@ function search(
   let bestDone = Infinity;
   let doneAt = -1;
   let it = 0;
+  let over = false;
   while (heapKeys.length && it++ < total * 4) {
+    if (it > budget) {
+      over = true;
+      break;
+    }
     const top = heapVals[0];
     const cur = heapPop();
     if (closedIn[cur] === no) continue;
@@ -623,9 +634,13 @@ function search(
       heapPush(j, f);
     });
   }
-  lastSearch = it;
   heapKeys.length = 0;
   heapVals.length = 0;
+  // (past the budget, or not reached: the search again in full, the table asked first, as a
+  // search always was; reached within it, the very same answer the full one gives)
+  if (budget < Infinity && (over || doneAt < 0))
+    return search(sx, sy, gx0, gy0, plain, cap, guide, Infinity);
+  lastSearch = it;
   const found = doneAt >= 0;
   const end = found ? doneAt : best;
   const nodes: number[] = [];
@@ -1145,6 +1160,9 @@ export function findPath(
   const p = pointsOf(m, w, sr, gx, gy);
   return p.length ? p : null;
 }
+
+/** a search runs this many nodes before it asks whether the goal is on its ground at all */
+const QUICK = 3000;
 
 /** did the last findPath reach its goal (within its cap), or only the point nearest to it */
 let reached = false;

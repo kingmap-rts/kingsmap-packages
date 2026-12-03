@@ -684,11 +684,16 @@ export function orderMove(
   // The walks from the target are laid out once, as far as the ranks reach (plain lengths, as
   // walkWithin measures), and each place tried is read off them: a target by the water has every
   // place across it tried, hundreds a unit, and a search each was a freeze
+  // (a place in plain sight of the target is near whatever the walks say: the field is laid out
+  // only once a place out of sight is tried, KAN-182)
   const nearR = slotR * NEAR_TIMES + NEAR_PLUS;
-  const nearField = goal ? guideField(goal[0], goal[1], [], 0, nearR, true) : 0;
+  let nearField = -1;
   const near = (x: number, y: number) => {
     if (!goal) return true;
+    if (openLine(goal[0], goal[1], x, y)) return true;
     const cap = dist(x, y, goal[0], goal[1]) * NEAR_TIMES + NEAR_PLUS;
+    if (nearField < 0)
+      nearField = guideField(goal[0], goal[1], [], 0, nearR, true);
     const f = fieldAt(nearField, x, y);
     // (the field's walk goes through the middles of the mesh's portals: a little longer than the
     // way pulled tight)
