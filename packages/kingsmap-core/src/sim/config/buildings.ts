@@ -91,6 +91,13 @@ export const FOOTPRINT: Record<'hq' | 'depot' | SpecType, number> = {
 /** the trees and rocks are cleared this far beyond a building's footprint, tiles */
 export const CLEARING = 0.9;
 
+/**
+ * a new post's centre keeps this far from the water, the mountains and the map's edge, tiles: it
+ * stands right by a shore or a range, only not on them (its footprint may reach over the edge; the
+ * whole footprint, FOOTPRINT.depot, shut out the land beside them, KAN-216)
+ */
+export const POST_CLEAR = 0.4;
+
 /** two buildings' footprints keep at least this far apart, tiles (troops pass between) */
 export const BUILD_GAP = 0.6;
 

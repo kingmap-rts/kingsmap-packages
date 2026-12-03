@@ -17,6 +17,7 @@ import {
   ARCHER_HP,
   BUILD_GAP,
   FOOTPRINT,
+  POST_CLEAR,
   POST_SPECS,
   SITE_ROOM,
 } from '../config/buildings';
@@ -68,10 +69,11 @@ export function buildCheck(
   y: number,
 ): GameMessage | null {
   if (!inBounds(x, y)) return msg('error.offMap');
-  // its whole footprint on the land (KAN-169: no tiles; a post at the tip of a spit nobody can
-  // walk to could be neither held nor taken)
+  // on the land, by a shore or a range but not on them (KAN-169: no tiles; KAN-216: the centre
+  // POST_CLEAR from the edge, not the whole footprint, which kept posts far off the coast)
   const fp = type === 'hq' ? FOOTPRINT.hq : FOOTPRINT.depot;
-  if (clearAt(x, y) < fp) return msg('error.notBuildable');
+  if (clearAt(x, y) < (type === 'hq' ? fp : POST_CLEAR))
+    return msg('error.notBuildable');
   // clear of the other buildings' footprints, with room to pass between
   if (buildingAt(x, y, fp + BUILD_GAP)) return msg('error.tileTaken');
   for (const st of sites)
