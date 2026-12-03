@@ -108,7 +108,7 @@ function segDist2(
  * every node's signed distance to the obstacles' edge: the contour of `block` at its half level and
  * the map's four sides, found among the edges filed in the tiles around it (CLEAR_MAX at most)
  */
-function clearance(block: Field): Float64Array {
+export function clearance(block: Field): Float64Array {
   const seg = contourSegments(block, FIELD_HALF - 0.5);
   // the map's edge is an obstacle's edge too
   seg.push(0, 0, MAP_W, 0, MAP_W, 0, MAP_W, MAP_H);

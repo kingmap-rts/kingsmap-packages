@@ -84,6 +84,23 @@ describe('buildingAcross by buckets (KAN-180)', () => {
         expect(got?.t).toBe(want?.t);
         if (want) hits++;
       }
+      // and ties on purpose: a bit from afar ending between two buildings near each other, both
+      // padded footprints holding its end (t = 1 for both; the first in G.buildings wins)
+      for (const b of bs) {
+        const c = bs.find(o => o !== b && sq(o.x - b.x) + sq(o.y - b.y) < 16);
+        if (!c) continue;
+        const mx = (b.x + c.x) / 2;
+        const my = (b.y + c.y) / 2;
+        const l = Math.sqrt(sq(c.x - b.x) + sq(c.y - b.y));
+        // from 12 tiles off, square to the line between them
+        const ax = mx - ((c.y - b.y) / l) * 12;
+        const ay = my + ((c.x - b.x) / l) * 12;
+        if (ax < 0 || ay < 0 || ax >= MAP_W || ay >= MAP_H) continue;
+        const want = acrossAll(ax, ay, mx, my, 3);
+        const got = buildingAcross(ax, ay, mx, my, 3);
+        expect(got?.b.id, `${kind} tie by #${b.id}`).toBe(want?.b.id);
+        expect(got?.t).toBe(want?.t);
+      }
     }
     expect(hits).toBeGreaterThan(1000);
     // ties do happen (a bit ending inside two padded footprints: t = 1 for both)

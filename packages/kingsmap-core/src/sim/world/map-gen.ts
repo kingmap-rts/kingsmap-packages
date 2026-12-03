@@ -619,10 +619,14 @@ export function genMap(kind: MapKind = MapKind.Continent) {
       cutDisc(W, x + 0.5, y + 0.5, TILE_R);
       cutDisc(M, x + 0.5, y + 0.5, TILE_R);
     });
-    if (!opened || round === 3) break;
+    if (!opened) break;
+    // (the last round's openings are tidied too)
     tidyWater(W, M);
     syncAll();
+    if (round === 3) break;
   }
+  // and last, the necks that look open but no body passes are widened until one does (KAN-211)
+  tidyWater(W, M, true);
   syncAll();
   // the simulation and the painted map take the generator's own shapes for these codes
   giveFields(terrainMap, { water: W, mountain: M, forest: F });

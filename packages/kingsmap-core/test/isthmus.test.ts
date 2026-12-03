@@ -8,6 +8,8 @@ import { blankMap } from './support/blank';
 import { findPath } from '../src/sim/systems/pathfinding';
 import { openDiagonals } from '../src/sim/world/map-gen';
 import { terrainChanged, walkable } from '../src/sim/world/terrain';
+import { sampleField } from '../src/sim/world/field';
+import { navOf } from '../src/sim/world/navmesh';
 
 /**
  * KAN-136: an army sent across a narrow neck of land between two waters walked all the way round
@@ -124,10 +126,17 @@ describe('a neck of land between two waters (KAN-136)', () => {
   });
 
   it('no generated map keeps land joined only across a corner of water', () => {
+    // (since KAN-169 the tile codes are read off the smooth coast at each tile's middle, and since
+    // KAN-211 the generator's last pass widens necks no body could pass: two land tiles may meet at
+    // a corner in the codes where the coast itself has land a body stands on there, a way across,
+    // or water, the land drawn apart and the mesh apart. Either is what the map shows)
     const kinds = Object.values(MapKind);
     for (const map of kinds)
       for (let seed = 1; seed <= 12; seed++) {
-        createGame({ seed, headless: true, humans: { 0: 'a' }, map });
+        const g = createGame({ seed, headless: true, humans: { 0: 'a' }, map });
+        const water = navOf(g.map.terrain).water;
+        const shown = (x: number, y: number) =>
+          sampleField(water, x + 1, y + 1) >= 0.5 || g.canStand(x + 1, y + 1);
         const bad: string[] = [];
         const isW = (x: number, y: number) =>
           terrainMap[y * MAP_W + x] === Terrain.Water;
@@ -140,6 +149,7 @@ describe('a neck of land between two waters (KAN-136)', () => {
             const b = dry(x + 1, y);
             const c = dry(x, y + 1);
             const d = dry(x + 1, y + 1);
+            if (shown(x, y)) continue;
             if (a && d && !b && !c && (isW(x + 1, y) || isW(x, y + 1)))
               bad.push(`${x},${y}`);
             if (b && c && !a && !d && (isW(x, y) || isW(x + 1, y + 1)))

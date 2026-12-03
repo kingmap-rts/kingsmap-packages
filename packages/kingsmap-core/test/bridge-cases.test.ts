@@ -22,6 +22,7 @@ import { addPost } from './support/post';
 import { offGround } from './support/ground';
 import { NAV_R, waterOf } from '../src/sim/world/navmesh';
 import { sampleField } from '../src/sim/world/field';
+import { buildingAt } from '../src/sim/world/footprints';
 
 const { MAP_W, MAP_H } = rules;
 
@@ -175,12 +176,19 @@ const squad = (
 };
 
 /** the nearest walkable point to (x, y) (a start or a goal that fell in the water) */
-function dryNear(x: number, y: number): [number, number] {
+function dryNear(x: number, y: number, offBuildings = false): [number, number] {
   for (let r = 0; r < 6; r += 0.25)
     for (let k = 0; k < 16; k++) {
       const px = x + Math.cos((k * Math.PI) / 8) * r;
       const py = y + Math.sin((k * Math.PI) / 8) * r;
-      if (walkable(px, py) && !wet(px, py)) return [px, py];
+      // (and, `offBuildings`, off the buildings' ground: a squad sent into a post's gateway
+      // stands its ranks round it, two tiles off)
+      if (
+        walkable(px, py) &&
+        !wet(px, py) &&
+        !(offBuildings && buildingAt(px, py, 1))
+      )
+        return [px, py];
     }
   throw new Error('no dry ground');
 }
@@ -770,11 +778,25 @@ describe('bridges of generated maps can be walked from both ends (KAN-166)', () 
               let from: [number, number];
               let to: [number, number];
               try {
-                from = dryNear(ex - dir * L.ux * 2, ey - dir * L.uy * 2);
-                to = dryNear(fx + dir * L.ux * 2.5, fy + dir * L.uy * 2.5);
+                from = dryNear(ex - dir * L.ux * 2, ey - dir * L.uy * 2, true);
+                to = dryNear(
+                  fx + dir * L.ux * 2.5,
+                  fy + dir * L.uy * 2.5,
+                  true,
+                );
               } catch {
                 continue;
               }
+              // (a goal past a building that fills the way from the planks' end, a post a bot put in
+              // a pass between the water and the peaks: its gateway is along its roads only, there
+              // is no way round it to test; KAN-211 found one on archipelago seed 3)
+              let blocked = false;
+              for (let t = 0; t <= 1; t += 0.05) {
+                const px = fx + (to[0] - fx) * t;
+                const py = fy + (to[1] - fy) * t;
+                if (!walkable(px, py) && buildingAt(px, py, 1)) blocked = true;
+              }
+              if (blocked) continue;
               // (a start on another islet, cut off from the bridge: no way to test)
               const way = findPath(from[0], from[1], to[0], to[1]);
               const end = way && way[way.length - 1];
